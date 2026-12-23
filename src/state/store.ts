@@ -1,0 +1,168 @@
+import { create } from "zustand";
+import { useShallow } from "zustand/react/shallow";
+import type { Bookmark, DocumentInfo } from "../bridge";
+import type { Camera } from "../engine/camera";
+import type { PagePoint, Rect } from "../engine/geometry";
+import type { PageRenderer, PageSize } from "../engine/renderer";
+import type { SheetScale } from "../engine/scale";
+import type { SnapKind } from "../engine/snapping";
+import { defaultStyle, type Markup, type MarkupKind, type MarkupStyle } from "../markup/types";
+
+export type Tool = { kind: "pan" } | { kind: "select" } | { kind: "selectText" } | { kind: "zoom" } | { kind: "calibrate" } | { kind: "draw"; markup: MarkupKind; preset?: ChestItem };
+export type Snapshot = { markups: Markup[]; scales: Record<number, SheetScale | null> };
+export type Place = { page: number; camera: Camera | null };
+export type Fit = "page" | "width" | null;
+
+export type Doc = {
+  id: number;
+  path: string;
+  name: string;
+  pages: PageSize[];
+  renderer: PageRenderer;
+  info: DocumentInfo | null;
+  bookmarks: Bookmark[];
+  present: Snapshot;
+  saved: Snapshot;
+  past: Snapshot[];
+  future: Snapshot[];
+  altered: boolean;
+  page: number;
+  revision: number;
+};
+
+export type Draft = { pane: number; page: number; kind: MarkupKind | "calibrate"; points: PagePoint[]; stage: number };
+export type Focus = { rect: Rect | null; camera: Camera | null; key: number };
+export type Pane = { docId: number | null; page: number; back: Place[]; forward: Place[] };
+export type SearchHit = { page: number; rects: Rect[]; before: string; match: string; after: string };
+export type ChestItem = { id: string; kind: MarkupKind; subject: string; text: string; style: MarkupStyle; set: "mine" | "recent" };
+export type LeftPanel = "files" | "thumbnails" | "bookmarks" | "chest";
+export type RightPanel = "properties" | "measurements" | "search";
+export type Dialog = { kind: "scale"; distance: number | null } | { kind: "unsaved"; docIds: number[]; quitting: boolean } | { kind: "shortcuts" } | { kind: "goto" } | { kind: "author" };
+
+export type Settings = {
+  author: string;
+  left: LeftPanel | null;
+  right: RightPanel | null;
+  leftWidth: number;
+  rightWidth: number;
+  listOpen: boolean;
+  listHeight: number;
+  thumbnailWidth: number;
+  wheel: "zoom" | "scroll";
+  snap: boolean;
+  dimmed: boolean;
+  recents: string[];
+  chest: ChestItem[];
+  styles: Partial<Record<MarkupKind, MarkupStyle>>;
+};
+
+type State = {
+  docs: Doc[];
+  panes: Pane[];
+  focused: number;
+  split: "none" | "vertical" | "horizontal";
+  fit: Fit;
+  tool: Tool;
+  sticky: boolean;
+  selection: string[];
+  editing: string | null;
+  draft: Draft | null;
+  preview: Markup[] | null;
+  lasso: { page: number; a: PagePoint; b: PagePoint } | null;
+  textRects: { page: number; rects: Rect[]; text: string } | null;
+  focus: (Focus | null)[];
+  zoomRequest: { pane: number; kind: "in" | "out" | "fit"; key: number } | null;
+  snapped: { point: PagePoint; kind: SnapKind } | null;
+  hits: SearchHit[];
+  activeHit: number;
+  dialog: Dialog | null;
+  notice: string | null;
+  busy: string | null;
+  dropping: boolean;
+  settings: Settings;
+};
+
+const SETTINGS_KEY = "blueprint.settings";
+
+const DEFAULTS: Settings = {
+  author: "",
+  left: "thumbnails",
+  right: null,
+  leftWidth: 384,
+  rightWidth: 300,
+  listOpen: false,
+  listHeight: 240,
+  thumbnailWidth: 104,
+  wheel: "zoom",
+  snap: true,
+  dimmed: false,
+  recents: [],
+  chest: [],
+  styles: {},
+};
+
+function loadSettings(): Settings {
+  try {
+    return { ...DEFAULTS, ...(JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? "{}") as Partial<Settings>) };
+  } catch {
+    return DEFAULTS;
+  }
+}
+
+export const emptyPane = (): Pane => ({ docId: null, page: 1, back: [], forward: [] });
+
+export const useStore = create<State>(() => ({
+  docs: [],
+  panes: [emptyPane()],
+  focused: 0,
+  split: "none",
+  fit: "page",
+  tool: { kind: "pan" },
+  sticky: false,
+  selection: [],
+  editing: null,
+  draft: null,
+  preview: null,
+  lasso: null,
+  textRects: null,
+  focus: [null, null],
+  zoomRequest: null,
+  snapped: null,
+  hits: [],
+  activeHit: -1,
+  dialog: null,
+  notice: null,
+  busy: null,
+  dropping: false,
+  settings: loadSettings(),
+}));
+
+export const get = useStore.getState;
+export const set = useStore.setState;
+export const useSlice = <T,>(pick: (state: State) => T) => useStore(useShallow(pick));
+export type { State };
+
+export function setSettings(change: Partial<Settings>) {
+  const settings = { ...get().settings, ...change };
+  set({ settings });
+  localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+}
+
+export const paneDoc = (state: State, pane = state.focused): Doc | null => state.docs.find((doc) => doc.id === state.panes[pane]?.docId) ?? null;
+export const activeDoc = (state: State) => paneDoc(state);
+export const activePage = (state: State) => state.panes[state.focused]?.page ?? 1;
+export const scaleOf = (doc: Doc | null, page: number): SheetScale | null => doc?.present.scales[page] ?? null;
+export const isDirty = (doc: Doc) => doc.altered || doc.present !== doc.saved;
+export const styleFor = (state: State, kind: MarkupKind): MarkupStyle => state.settings.styles[kind] ?? defaultStyle(kind);
+export const selected = (state: State): Markup[] => {
+  const doc = activeDoc(state);
+  if (!doc || !state.selection.length) return [];
+  const ids = new Set(state.selection);
+  return doc.present.markups.filter((markup) => ids.has(markup.id));
+};
+
+export const changeDoc = (id: number, change: Partial<Doc>) => set((s) => ({ docs: s.docs.map((doc) => (doc.id === id ? { ...doc, ...change } : doc)) }));
+
+export function fail(error: unknown) {
+  set({ notice: error instanceof Error ? error.message : String(error), busy: null });
+}

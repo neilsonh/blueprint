@@ -1,0 +1,155 @@
+import type { PagePoint, Rect } from "../engine/geometry";
+import { inRect, rectOf } from "../engine/geometry";
+import { handlesOf } from "../markup/edit";
+import { graphicsOf } from "../markup/graphics";
+import { paintMarkup } from "../markup/paint";
+import { createMarkup, type Markup } from "../markup/types";
+import { get, scaleOf, styleFor, type Doc } from "../state/store";
+import { draftPoints, linkAt, stampBox, STAMPS, type Input } from "../state/tools";
+
+const ACCENT = "#0a84d8";
+const SNAP = "#00c853";
+const HIT = "#ffd40066";
+const HIT_ACTIVE = "#ff8c00aa";
+const SELECTED_TEXT = "#0a84d84d";
+const LASSO = { inside: ["#0a84d8", "#0a84d822"], touching: ["#2ea043", "#2ea04322"] } as const;
+const HANDLE = 7;
+
+type Scene = { doc: Doc; page: number; pane: number; zoom: number; visible: Rect; hover: Input | null; toScreen: (p: PagePoint) => PagePoint; dpr: number };
+
+const lastDrafts = new Map<string, { signature: string; markup: Markup }>();
+
+function draftMarkup(input: Input): Markup | null {
+  const s = get();
+  const { draft, tool } = s;
+  const preset = tool.kind === "draw" ? tool.preset : undefined;
+  if (tool.kind === "draw" && tool.markup === "stamp" && !draft) {
+    const style = preset?.style ?? styleFor(s, "stamp");
+    const text = preset?.text ?? STAMPS[0]!;
+    return { ...createMarkup("stamp", input.page, stampBox({ text, style }, input.raw), style, ""), text };
+  }
+  if (!draft || draft.kind === "calibrate" || draft.page !== input.page) return null;
+  const points = draftPoints(draft, input);
+  if (points.length < 2 && draft.kind !== "count") return null;
+  const signature = JSON.stringify([draft.kind, points.length, points.at(-1), points[1]]);
+  const known = lastDrafts.get("draft");
+  if (known?.signature === signature) return known.markup;
+  const markup = createMarkup(draft.kind, input.page, points, preset?.style ?? styleFor(s, draft.kind), "");
+  lastDrafts.set("draft", { signature, markup });
+  return markup;
+}
+
+export function drawScene(ctx: CanvasRenderingContext2D, { doc, page, pane, zoom, visible, hover, toScreen, dpr }: Scene) {
+  const s = get();
+  const own = s.focused === pane;
+  const feet = scaleOf(doc, page)?.feetPerPoint ?? null;
+  const previews = own && s.preview ? new Map(s.preview.map((markup) => [markup.id, markup])) : null;
+  const chosen = own && s.selection.length ? new Set(s.selection) : null;
+
+  if (own && s.hits.length) {
+    s.hits.forEach((hit, i) => {
+      if (hit.page !== page) return;
+      ctx.fillStyle = i === s.activeHit ? HIT_ACTIVE : HIT;
+      for (const r of hit.rects) ctx.fillRect(r.x - 1, r.y - 1, r.width + 2, r.height + 2);
+    });
+  }
+
+  const outlined: Markup[] = [];
+  for (const markup of doc.present.markups) {
+    if (markup.page !== page) continue;
+    const moved = previews?.get(markup.id);
+    if (moved) paintMarkup(ctx, moved, feet, zoom, visible);
+    else if (!markup.native) {
+      const editing = own && s.editing === markup.id;
+      paintMarkup(ctx, editing && markup.kind !== "dimension" ? { ...markup, text: "" } : markup, feet, zoom, visible);
+    }
+    if (chosen?.has(markup.id)) outlined.push(moved ?? markup);
+  }
+
+  if (own && s.textRects?.page === page) {
+    const highlighting = s.tool.kind === "draw";
+    ctx.save();
+    if (highlighting) ctx.globalCompositeOperation = "multiply";
+    ctx.fillStyle = highlighting ? styleFor(s, "highlight").color : SELECTED_TEXT;
+    for (const r of s.textRects.rects) ctx.fillRect(r.x, r.y, r.width, r.height);
+    ctx.restore();
+  }
+
+  if (own && hover) {
+    const draft = draftMarkup(hover);
+    if (draft) {
+      ctx.save();
+      if (draft.kind === "stamp") ctx.globalAlpha = 0.6;
+      paintMarkup(ctx, draft, feet, zoom);
+      ctx.restore();
+    }
+  }
+
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.lineWidth = 1;
+  ctx.strokeStyle = ACCENT;
+  const only = outlined.length === 1;
+  for (const markup of outlined) {
+    const { bounds } = graphicsOf(markup, feet);
+    const a = toScreen(bounds);
+    ctx.setLineDash([4, 3]);
+    ctx.strokeRect(Math.round(a.x) - 3.5, Math.round(a.y) - 3.5, bounds.width * zoom + 7, bounds.height * zoom + 7);
+    ctx.setLineDash([]);
+    if (!only || s.editing) continue;
+    for (const handle of handlesOf(markup)) {
+      const at = toScreen(handle.at);
+      const special = handle.id === "offset";
+      ctx.fillStyle = special ? "#ffd400" : "#ffffff";
+      ctx.fillRect(at.x - HANDLE / 2, at.y - HANDLE / 2, HANDLE, HANDLE);
+      ctx.strokeRect(at.x - HANDLE / 2, at.y - HANDLE / 2, HANDLE, HANDLE);
+    }
+  }
+  if (!own) return;
+
+  if (s.draft?.kind === "calibrate" && hover && s.draft.page === page) {
+    const [from, to] = draftPoints(s.draft, hover).map(toScreen) as [PagePoint, PagePoint];
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = "#ff8f00";
+    ctx.beginPath();
+    ctx.moveTo(from.x, from.y);
+    ctx.lineTo(to.x, to.y);
+    ctx.stroke();
+  }
+  if (s.lasso?.page === page) {
+    const [a, b] = [toScreen(s.lasso.a), toScreen(s.lasso.b)];
+    const box = rectOf(a, b);
+    const [stroke, fill] = s.lasso.b.x < s.lasso.a.x ? LASSO.touching : LASSO.inside;
+    ctx.lineWidth = 1;
+    ctx.strokeStyle = stroke;
+    ctx.fillStyle = fill;
+    ctx.fillRect(box.x, box.y, box.width, box.height);
+    ctx.strokeRect(box.x, box.y, box.width, box.height);
+  }
+  if (s.snapped) {
+    const p = toScreen(s.snapped.point);
+    ctx.strokeStyle = SNAP;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    if (s.snapped.kind === "endpoint") ctx.rect(p.x - 6, p.y - 6, 12, 12);
+    else if (s.snapped.kind === "midpoint") {
+      ctx.moveTo(p.x, p.y - 7);
+      ctx.lineTo(p.x + 7, p.y + 5);
+      ctx.lineTo(p.x - 7, p.y + 5);
+      ctx.closePath();
+    } else if (s.snapped.kind === "intersection") {
+      ctx.moveTo(p.x - 6, p.y - 6);
+      ctx.lineTo(p.x + 6, p.y + 6);
+      ctx.moveTo(p.x + 6, p.y - 6);
+      ctx.lineTo(p.x - 6, p.y + 6);
+    } else ctx.arc(p.x, p.y, 5, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  if (hover && (s.tool.kind === "pan" || s.tool.kind === "select")) {
+    const link = linkAt(page, hover.raw);
+    if (link && inRect(link.rect, hover.raw)) {
+      const a = toScreen(link.rect);
+      ctx.fillStyle = "#0a84d826";
+      ctx.fillRect(a.x, a.y, link.rect.width * zoom, link.rect.height * zoom);
+    }
+  }
+}

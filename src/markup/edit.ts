@@ -1,0 +1,102 @@
+import { boundsOf, constrainOrtho, rectOf, type PagePoint, type Rect } from "../engine/geometry";
+import { dimensionLine, textHeight } from "./graphics";
+import { BOXES, FREEHAND, type Markup } from "./types";
+
+export type Handle = { id: string; at: PagePoint; cursor: string };
+
+const SIDES: [string, number, number, string][] = [
+  ["nw", 0, 0, "nwse-resize"], ["n", 0.5, 0, "ns-resize"], ["ne", 1, 0, "nesw-resize"], ["e", 1, 0.5, "ew-resize"],
+  ["se", 1, 1, "nwse-resize"], ["s", 0.5, 1, "ns-resize"], ["sw", 0, 1, "nesw-resize"], ["w", 0, 0.5, "ew-resize"],
+];
+
+const boxHandles = (prefix: string, box: Rect): Handle[] => SIDES.map(([side, fx, fy, cursor]) => ({ id: `${prefix}:${side}`, at: { x: box.x + box.width * fx, y: box.y + box.height * fy }, cursor }));
+const pointHandle = (at: PagePoint, i: number): Handle => ({ id: `p:${i}`, at, cursor: "crosshair" });
+
+export function handlesOf(markup: Markup): Handle[] {
+  const { kind, points } = markup;
+  if (markup.locked || kind === "texthighlight") return [];
+  if (BOXES.has(kind)) return boxHandles("0", rectOf(points[0]!, points[1]!));
+  if (kind === "callout") return [pointHandle(points[0]!, 0), ...boxHandles("1", rectOf(points[1]!, points[2]!))];
+  if (kind === "cloudplus") return [...boxHandles("0", rectOf(points[0]!, points[1]!)), ...boxHandles("2", rectOf(points[2]!, points[3]!))];
+  if (FREEHAND.has(kind)) return boxHandles("all", boundsOf(points));
+  if (kind === "length" || kind === "dimension") {
+    const dim = dimensionLine(points);
+    return [pointHandle(points[0]!, 0), pointHandle(points[1]!, 1), { id: "offset", at: { x: (dim.from.x + dim.to.x) / 2, y: (dim.from.y + dim.to.y) / 2 }, cursor: "move" }];
+  }
+  return points.map(pointHandle);
+}
+
+function stretch(box: Rect, side: string, to: PagePoint, square: boolean): Rect {
+  let [left, top, right, bottom] = [box.x, box.y, box.x + box.width, box.y + box.height];
+  if (side.includes("w")) left = to.x;
+  if (side.includes("e")) right = to.x;
+  if (side.includes("n")) top = to.y;
+  if (side.includes("s")) bottom = to.y;
+  if (square && side.length === 2 && box.width > 0 && box.height > 0) {
+    const factor = Math.max(Math.abs(right - left) / box.width, Math.abs(bottom - top) / box.height);
+    if (side.includes("w")) left = right - box.width * factor;
+    else right = left + box.width * factor;
+    if (side.includes("n")) top = bottom - box.height * factor;
+    else bottom = top + box.height * factor;
+  }
+  return rectOf({ x: left, y: top }, { x: right, y: bottom });
+}
+
+const opposite = (box: Rect): [PagePoint, PagePoint] => [{ x: box.x, y: box.y }, { x: box.x + box.width, y: box.y + box.height }];
+
+export function moveHandle(markup: Markup, handle: string, to: PagePoint, shift: boolean): Markup {
+  const [prefix, rest] = handle.split(":") as [string, string];
+  const points = [...markup.points];
+  if (prefix === "offset") return { ...markup, points: [points[0]!, points[1]!, to] };
+  if (prefix === "all") {
+    const box = boundsOf(points);
+    const next = stretch(box, rest, to, shift);
+    const [sx, sy] = [box.width ? next.width / box.width : 1, box.height ? next.height / box.height : 1];
+    return { ...markup, points: points.map((p) => ({ x: next.x + (p.x - box.x) * sx, y: next.y + (p.y - box.y) * sy })) };
+  }
+  if (prefix === "p") {
+    const index = Number(rest);
+    if (markup.kind === "length" || markup.kind === "dimension") {
+      const { offset } = dimensionLine(points);
+      points[index] = shift ? constrainOrtho(points[1 - index]!, to) : to;
+      return { ...markup, points: withOffset(points[0]!, points[1]!, offset) };
+    }
+    const anchor = points[index - 1] ?? points[index + 1];
+    points[index] = shift && anchor ? constrainOrtho(anchor, to) : to;
+    return { ...markup, points };
+  }
+  const at = Number(prefix);
+  const [a, b] = opposite(stretch(rectOf(points[at]!, points[at + 1]!), rest, to, shift));
+  points[at] = a;
+  points[at + 1] = b;
+  return { ...markup, points };
+}
+
+export function withOffset(a: PagePoint, b: PagePoint, offset: number): PagePoint[] {
+  if (!offset) return [a, b];
+  const span = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+  return [a, b, { x: (a.x + b.x) / 2 - ((b.y - a.y) / span) * offset, y: (a.y + b.y) / 2 + ((b.x - a.x) / span) * offset }];
+}
+
+export function moveBy(markup: Markup, dx: number, dy: number): Markup {
+  if (markup.locked) return markup;
+  return { ...markup, points: markup.points.map((p) => ({ x: p.x + dx, y: p.y + dy })) };
+}
+
+export function textBoxIndex(markup: Markup): number | null {
+  if (markup.kind === "text" || markup.kind === "stamp") return 0;
+  if (markup.kind === "callout") return 1;
+  if (markup.kind === "cloudplus") return 2;
+  return null;
+}
+
+export function fitToText(markup: Markup): Markup {
+  const index = textBoxIndex(markup);
+  if (index === null) return markup;
+  const box = rectOf(markup.points[index]!, markup.points[index + 1]!);
+  const height = Math.max(box.height, textHeight(markup.text, markup.style, box.width));
+  const points = [...markup.points];
+  points[index] = { x: box.x, y: box.y };
+  points[index + 1] = { x: box.x + box.width, y: box.y + height };
+  return { ...markup, points };
+}

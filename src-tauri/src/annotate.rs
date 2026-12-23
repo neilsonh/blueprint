@@ -1,0 +1,337 @@
+use crate::model::{Edits, MarkupOut, Matrix, Op, Point, Rect};
+use crate::pages::{apply, geometry, map_rect};
+use crate::read::annotation_refs;
+use lopdf::{Dictionary, Document, IncrementalDocument, Object, ObjectId, Stream, dictionary, text_string};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fmt::Write as _;
+
+const PRINT: i64 = 4;
+const LOCKED: i64 = 128;
+const RECT_PAD: f64 = 1.0;
+
+fn real(value: f64) -> Object {
+    Object::Real(value)
+}
+
+fn reals(values: impl IntoIterator<Item = f64>) -> Object {
+    Object::Array(values.into_iter().map(real).collect())
+}
+
+fn name(value: &str) -> Object {
+    Object::Name(value.as_bytes().to_vec())
+}
+
+fn rgb(hex: &str) -> [f64; 3] {
+    let digits = hex.trim_start_matches('#');
+    let part = |at: usize| digits.get(at..at + 2).and_then(|v| u8::from_str_radix(v, 16).ok()).unwrap_or(0) as f64 / 255.0;
+    [part(0), part(2), part(4)]
+}
+
+fn flat(points: &[Point], m: &Matrix) -> Vec<f64> {
+    points
+        .iter()
+        .flat_map(|p| {
+            let at = apply(m, p.x, p.y);
+            [at.x, at.y]
+        })
+        .collect()
+}
+
+fn win_ansi(text: &str) -> Vec<u8> {
+    const HIGH: [(char, u8); 18] = [
+        ('€', 0x80), ('‚', 0x82), ('„', 0x84), ('…', 0x85), ('†', 0x86), ('‰', 0x89), ('‹', 0x8b), ('Œ', 0x8c), ('‘', 0x91),
+        ('’', 0x92), ('“', 0x93), ('”', 0x94), ('•', 0x95), ('–', 0x96), ('—', 0x97), ('™', 0x99), ('›', 0x9b), ('œ', 0x9c),
+    ];
+    text.chars()
+        .map(|c| match c as u32 {
+            0x20..=0x7e | 0xa0..=0xff => c as u32 as u8,
+            _ => HIGH.iter().find(|(known, _)| *known == c).map_or(b'?', |(_, byte)| *byte),
+        })
+        .collect()
+}
+
+#[derive(Default)]
+struct Appearance {
+    content: String,
+    states: BTreeMap<String, Dictionary>,
+    fonts: BTreeMap<String, String>,
+}
+
+impl Appearance {
+    fn state(&mut self, stroke: f64, fill: f64, multiply: bool) {
+        let key = format!("G{}x{}{}", (stroke * 1000.0) as i64, (fill * 1000.0) as i64, if multiply { "m" } else { "" });
+        let blend = if multiply { "Multiply" } else { "Normal" };
+        self.states.entry(key.clone()).or_insert_with(|| {
+            dictionary! { "Type" => "ExtGState", "CA" => real(stroke), "ca" => real(fill), "BM" => name(blend) }
+        });
+        let _ = writeln!(self.content, "/{key} gs");
+    }
+
+    fn color(&mut self, hex: &str, operator: &str) {
+        let [r, g, b] = rgb(hex);
+        let _ = writeln!(self.content, "{r:.4} {g:.4} {b:.4} {operator}");
+    }
+
+    fn draw(&mut self, op: &Op) {
+        self.content.push_str("q\n");
+        match op {
+            Op::Path { d, stroke, fill, width, dash, stroke_alpha, fill_alpha, multiply } => {
+                self.state(*stroke_alpha, *fill_alpha, *multiply);
+                let stroke = stroke.as_ref().filter(|_| *width > 0.0);
+                if let Some(color) = stroke {
+                    self.color(color, "RG");
+                    let dashes: Vec<String> = dash.iter().map(|v| format!("{v:.3}")).collect();
+                    let _ = writeln!(self.content, "{width:.3} w 1 J 1 j [{}] 0 d", dashes.join(" "));
+                }
+                if let Some(color) = fill {
+                    self.color(color, "rg");
+                }
+                for (command, values) in d {
+                    for value in values {
+                        let _ = write!(self.content, "{value:.3} ");
+                    }
+                    self.content.push_str(match command.as_str() {
+                        "M" => "m\n",
+                        "L" => "l\n",
+                        "C" => "c\n",
+                        _ => "h\n",
+                    });
+                }
+                self.content.push_str(match (stroke.is_some(), fill.is_some()) {
+                    (true, true) => "B*\n",
+                    (true, false) => "S\n",
+                    (false, true) => "f*\n",
+                    _ => "n\n",
+                });
+            }
+            Op::Text { x, y, angle, size, font, color, text, alpha } => {
+                self.state(*alpha, *alpha, false);
+                self.color(color, "rg");
+                let count = self.fonts.len();
+                let key = self.fonts.entry(font.clone()).or_insert_with(|| format!("F{count}")).clone();
+                let (sin, cos) = angle.sin_cos();
+                let _ = write!(self.content, "BT /{key} {size:.3} Tf {cos:.5} {sin:.5} {sin:.5} {:.5} {x:.3} {y:.3} Tm <", -cos);
+                for byte in win_ansi(text) {
+                    let _ = write!(self.content, "{byte:02x}");
+                }
+                self.content.push_str("> Tj ET\n");
+            }
+        }
+        self.content.push_str("Q\n");
+    }
+
+    fn stream(self, bounds: &Rect, matrix: &Matrix) -> Stream {
+        let mut states = Dictionary::new();
+        for (key, state) in self.states {
+            states.set(key, state);
+        }
+        let mut fonts = Dictionary::new();
+        for (base, key) in self.fonts {
+            fonts.set(key, dictionary! { "Type" => "Font", "Subtype" => "Type1", "BaseFont" => name(&base), "Encoding" => "WinAnsiEncoding" });
+        }
+        let dict = dictionary! {
+            "Type" => "XObject",
+            "Subtype" => "Form",
+            "BBox" => reals([bounds.x, bounds.y, bounds.x + bounds.width, bounds.y + bounds.height]),
+            "Matrix" => reals(*matrix),
+            "Resources" => dictionary! { "ExtGState" => states, "Font" => fonts },
+        };
+        let mut stream = Stream::new(dict, self.content.into_bytes());
+        let _ = stream.compress();
+        stream
+    }
+}
+
+fn measure(label: &str, feet_per_point: f64) -> Dictionary {
+    let format = |unit: &str, factor: f64| {
+        Object::Array(vec![Object::Dictionary(
+            dictionary! { "Type" => "NumberFormat", "U" => text_string(unit), "C" => real(factor), "D" => 100, "F" => "D" },
+        )])
+    };
+    dictionary! {
+        "Type" => "Measure",
+        "Subtype" => "RL",
+        "R" => text_string(label),
+        "X" => format("ft", feet_per_point),
+        "D" => format("ft", 1.0),
+        "A" => format("sf", 1.0),
+    }
+}
+
+fn build(markup: &MarkupOut, page: ObjectId, m: &Matrix, appearance: ObjectId, bounds: &Rect) -> Dictionary {
+    let user = map_rect(m, bounds);
+    let rect = [user.x, user.y, user.x + user.width, user.y + user.height];
+    let mut flags = PRINT;
+    if markup.locked {
+        flags |= LOCKED;
+    }
+    let mut dict = dictionary! {
+        "Type" => "Annot",
+        "Subtype" => name(&markup.subtype),
+        "P" => page,
+        "Rect" => reals(rect),
+        "NM" => text_string(&markup.id),
+        "T" => text_string(&markup.author),
+        "Subj" => text_string(&markup.subject),
+        "Contents" => text_string(&markup.contents),
+        "CreationDate" => text_string(&markup.created),
+        "M" => text_string(&markup.modified),
+        "F" => flags,
+        "CA" => real(markup.opacity),
+        "AP" => dictionary! { "N" => appearance },
+        "BPData" => text_string(&markup.data),
+        "BPRect" => reals(rect),
+        "BPModified" => text_string(&markup.modified),
+        "BPContents" => text_string(&markup.contents),
+        "BPMatrix" => reals(*m),
+    };
+    let mut style = dictionary! { "Type" => "Border", "W" => real(markup.width), "S" => if markup.dash.is_empty() { "S" } else { "D" } };
+    if !markup.dash.is_empty() {
+        style.set("D", reals(markup.dash.iter().copied()));
+    }
+    dict.set("BS", style);
+    if let Some(color) = &markup.color {
+        dict.set("C", reals(rgb(color)));
+    }
+    if let Some(fill) = &markup.fill {
+        dict.set("IC", reals(rgb(fill)));
+    }
+    if let Some(intent) = &markup.intent {
+        dict.set("IT", name(intent));
+    }
+    if !markup.line.is_empty() {
+        dict.set("L", reals(flat(&markup.line, m)));
+    }
+    if !markup.vertices.is_empty() {
+        dict.set("Vertices", reals(flat(&markup.vertices, m)));
+    }
+    if !markup.ink.is_empty() {
+        dict.set("InkList", Object::Array(markup.ink.iter().map(|stroke| reals(flat(stroke, m))).collect()));
+    }
+    if !markup.quads.is_empty() {
+        let corners = markup.quads.iter().flat_map(|q| {
+            let (right, bottom) = (q.x + q.width, q.y + q.height);
+            flat(&[Point { x: q.x, y: q.y }, Point { x: right, y: q.y }, Point { x: q.x, y: bottom }, Point { x: right, y: bottom }], m)
+        });
+        dict.set("QuadPoints", reals(corners));
+    }
+    if !markup.callout.is_empty() {
+        dict.set("CL", reals(flat(&markup.callout, m)));
+    }
+    if let Some(inner) = &markup.inner {
+        let inner = map_rect(m, inner);
+        dict.set("RD", reals([inner.x - rect[0], inner.y - rect[1], rect[2] - inner.x - inner.width, rect[3] - inner.y - inner.height].map(|v| v.max(0.0))));
+    }
+    if let Some((start, end)) = &markup.line_endings {
+        dict.set("LE", Object::Array(vec![name(start), name(end)]));
+    }
+    if markup.cloud {
+        dict.set("BE", dictionary! { "S" => "C", "I" => 2 });
+    }
+    if markup.subtype == "FreeText" {
+        let [r, g, b] = rgb(markup.text_color.as_deref().unwrap_or("#000000"));
+        dict.set("DA", text_string(&format!("{r:.3} {g:.3} {b:.3} rg /Helv {:.2} Tf", markup.font_size)));
+        dict.set("Q", markup.align);
+    }
+    if let Some(scale) = &markup.measure {
+        dict.set("Measure", measure(&scale.label, scale.feet_per_point));
+    }
+    dict
+}
+
+struct PageEdits<'a> {
+    added: Vec<&'a MarkupOut>,
+    scale: Option<&'a Option<serde_json::Value>>,
+}
+
+fn edit_page(prev: &Document, next: &mut Document, page: ObjectId, edits: &PageEdits, removed: &HashSet<u32>) -> Result<(), String> {
+    let mut dict = prev.get_dictionary(page).map_err(|e| e.to_string())?.clone();
+    let before = annotation_refs(prev, page);
+    let dropped = |entry: &Object| {
+        let Object::Reference(id) = entry else { return false };
+        if removed.contains(&id.0) {
+            return true;
+        }
+        let parent = prev.get_dictionary(*id).ok().filter(|d| d.has_type(b"Popup") || matches!(d.get(b"Subtype"), Ok(Object::Name(n)) if n == b"Popup"));
+        parent
+            .and_then(|d| d.get(b"Parent").ok())
+            .and_then(|p| p.as_reference().ok())
+            .is_some_and(|id| removed.contains(&id.0))
+    };
+    let mut refs: Vec<Object> = before.iter().filter(|entry| !dropped(entry)).cloned().collect();
+    if refs.len() == before.len() && edits.added.is_empty() && edits.scale.is_none() {
+        return Ok(());
+    }
+    let (_, _, matrix) = geometry(prev, page);
+    for markup in &edits.added {
+        let drawn = markup.bounds.ok_or("A markup has no bounds")?;
+        let bounds = Rect {
+            x: drawn.x - RECT_PAD,
+            y: drawn.y - RECT_PAD,
+            width: drawn.width + RECT_PAD * 2.0,
+            height: drawn.height + RECT_PAD * 2.0,
+        };
+        let mut appearance = Appearance::default();
+        for op in &markup.ops {
+            appearance.draw(op);
+        }
+        let form = next.add_object(appearance.stream(&bounds, &matrix));
+        refs.push(next.add_object(build(markup, page, &matrix, form, &bounds)).into());
+    }
+    dict.set("Annots", Object::Array(refs));
+    if let Some(scale) = edits.scale {
+        match scale {
+            Some(value) => dict.set("BPScale", text_string(&value.to_string())),
+            None => {
+                dict.remove(b"BPScale");
+            }
+        }
+    }
+    next.objects.insert(page, Object::Dictionary(dict));
+    Ok(())
+}
+
+fn baseline(doc: &Document) -> Document {
+    let mut light = Document::new();
+    light.version = doc.version.clone();
+    light.trailer = doc.trailer.clone();
+    light.max_id = doc.max_id;
+    light.xref_start = doc.xref_start;
+    light.reference_table.cross_reference_type = doc.reference_table.cross_reference_type;
+    light
+}
+
+pub fn apply_edits(bytes: &[u8], doc: &Document, edits: &Edits) -> Result<Vec<u8>, String> {
+    if doc.is_encrypted() || doc.was_encrypted() {
+        return Err("This PDF is password protected, so changes can't be saved into it.".into());
+    }
+    let removed: HashSet<u32> = edits.removed.iter().copied().collect();
+    let mut next = Document::new_from_prev(&baseline(doc));
+    let mut by_page: HashMap<u32, Vec<&MarkupOut>> = HashMap::new();
+    for markup in &edits.markups {
+        by_page.entry(markup.page).or_default().push(markup);
+    }
+    for (index, page) in doc.page_iter().enumerate() {
+        let number = index as u32 + 1;
+        let page_edits = PageEdits {
+            added: by_page.remove(&number).unwrap_or_default(),
+            scale: edits.scales.get(&number),
+        };
+        edit_page(doc, &mut next, page, &page_edits, &removed)?;
+    }
+    if next.objects.is_empty() {
+        return Ok(bytes.to_vec());
+    }
+    let mut out = Vec::with_capacity(bytes.len() + 65_536);
+    if doc.xref_start != 0 && doc.xref_recovery.is_none() {
+        let mut incremental = IncrementalDocument::create_from(bytes.to_vec(), baseline(doc));
+        incremental.new_document = next;
+        incremental.save_to(&mut out).map_err(|e| e.to_string())?;
+        return Ok(out);
+    }
+    let mut whole = doc.clone();
+    whole.max_id = next.max_id;
+    whole.objects.append(&mut next.objects);
+    whole.save_to(&mut out).map_err(|e| e.to_string())?;
+    Ok(out)
+}

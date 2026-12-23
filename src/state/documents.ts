@@ -1,0 +1,336 @@
+import { backend, choosePdfs, chooseTarget, quit, type Edits, type PageOp } from "../bridge";
+import type { Rect } from "../engine/geometry";
+import { PageRenderer } from "../engine/renderer";
+import type { SheetScale } from "../engine/scale";
+import { fromPdf, toPdf } from "../markup/pdf";
+import { NEEDS_SCALE, type Markup } from "../markup/types";
+import { readCamera } from "./cameras";
+import { activeDoc, changeDoc, emptyPane, fail, get, isDirty, set, setSettings, type Doc, type Snapshot } from "./store";
+
+const HISTORY = 200;
+const RECENTS = 20;
+const BLANK: Snapshot = { markups: [], scales: {} };
+
+let keys = 0;
+export const nextKey = () => ++keys;
+
+async function inspect(id: number) {
+  const info = await backend.inspect(id);
+  const doc = get().docs.find((d) => d.id === id);
+  if (!doc) return;
+  const markups = info.annotations.flatMap((note) => fromPdf(note, info.pages[note.page - 1]!) ?? []);
+  const scales: Record<number, SheetScale | null> = {};
+  info.pages.forEach((page, i) => page.scale && (scales[i + 1] = page.scale));
+  const loaded: Snapshot = { markups, scales };
+  changeDoc(id, { info, bookmarks: info.bookmarks, present: loaded, saved: loaded, past: [], future: [] });
+}
+
+export async function openPath(path: string) {
+  const already = get().docs.find((doc) => doc.path === path);
+  if (already) return showDoc(already.id);
+  set({ busy: "Opening…", notice: null });
+  let opened: number | null = null;
+  try {
+    const handle = await backend.open(path);
+    opened = handle.id;
+    const renderer = new PageRenderer();
+    let pages;
+    try {
+      pages = await renderer.open(await backend.bytes(handle.id));
+    } catch (error) {
+      renderer.stop();
+      throw error;
+    }
+    const doc: Doc = { ...handle, pages, renderer, info: null, bookmarks: [], present: BLANK, saved: BLANK, past: [], future: [], altered: false, page: 1, revision: 0 };
+    set((s) => ({ docs: [...s.docs, doc], busy: null }));
+    showDoc(handle.id);
+    setSettings({ recents: [path, ...get().settings.recents.filter((p) => p !== path)].slice(0, RECENTS) });
+    await inspect(handle.id);
+  } catch (error) {
+    if (opened !== null && !get().docs.some((doc) => doc.id === opened)) void backend.close(opened);
+    fail(error);
+  }
+}
+
+export async function openPaths(paths: string[]) {
+  for (const path of paths) await openPath(path);
+}
+
+export async function openDialog() {
+  await openPaths(await choosePdfs());
+}
+
+export function showDoc(id: number) {
+  const s = get();
+  const doc = s.docs.find((d) => d.id === id);
+  if (!doc || s.panes[s.focused]?.docId === id) return;
+  finishEditing();
+  set({
+    panes: s.panes.map((pane, i) => (i === s.focused ? { docId: id, page: doc.page, back: [], forward: [] } : pane)),
+    selection: [],
+    draft: null,
+    preview: null,
+    textRects: null,
+    hits: [],
+    activeHit: -1,
+    focus: s.focus.map((focus, i) => (i === s.focused ? null : focus)),
+  });
+}
+
+export function focusPane(index: number) {
+  if (get().focused === index) return;
+  finishEditing();
+  set({ focused: index, selection: [], draft: null, preview: null, textRects: null, hits: [], activeHit: -1 });
+}
+
+export function setSplit(split: "none" | "vertical" | "horizontal") {
+  const s = get();
+  const current = s.panes[s.focused]!;
+  if (split === "none") set({ split, panes: [current], focused: 0, focus: [null, null], draft: null });
+  else set({ split, panes: s.panes.length === 2 ? s.panes : [current, { ...current, back: [], forward: [] }], draft: null });
+}
+
+export function goToPage(page: number, options: { rect?: Rect; remember?: boolean } = {}) {
+  const s = get();
+  const doc = activeDoc(s);
+  if (!doc) return;
+  const target = Math.min(doc.pages.length, Math.max(1, Math.round(page)));
+  const pane = s.panes[s.focused]!;
+  const moved = target !== pane.page;
+  if (!moved && !options.rect) return;
+  if (moved) finishEditing();
+  const back = options.remember === false ? pane.back : [...pane.back.slice(-49), { page: pane.page, camera: readCamera(s.focused) }];
+  set({
+    panes: s.panes.map((p, i) => (i === s.focused ? { ...p, page: target, back, forward: options.remember === false ? p.forward : [] } : p)),
+    focus: s.focus.map((focus, i) => (i === s.focused ? (options.rect ? { rect: options.rect, camera: null, key: nextKey() } : null) : focus)),
+    docs: s.docs.map((d) => (d.id === doc.id ? { ...d, page: target } : d)),
+    ...(moved ? { draft: null, preview: null, textRects: null, selection: [], snapped: null } : {}),
+  });
+}
+
+export function travel(direction: "back" | "forward") {
+  const s = get();
+  const pane = s.panes[s.focused]!;
+  const from = pane[direction];
+  const place = from[from.length - 1];
+  if (!place) return;
+  const other = direction === "back" ? "forward" : "back";
+  const here = { page: pane.page, camera: readCamera(s.focused) };
+  set({ panes: s.panes.map((p, i) => (i === s.focused ? { ...p, page: place.page, [direction]: from.slice(0, -1), [other]: [...p[other], here] } : p)), selection: [], draft: null, focus: s.focus.map((focus, i) => (i === s.focused ? { rect: null, camera: place.camera, key: nextKey() } : focus)) });
+}
+
+let commitText: (() => void) | null = null;
+export const onFinishEditing = (handler: (() => void) | null) => void (commitText = handler);
+export function finishEditing() {
+  commitText?.();
+}
+
+const hiddenOn = (doc: Doc, snapshot: Snapshot, page: number) => {
+  const untouched = new Set(snapshot.markups.filter((m) => m.native && m.page === page).map((m) => m.source));
+  return sourcesOn(doc, page).filter((object) => !untouched.has(object));
+};
+
+function sourcesOn(doc: Doc, page: number): number[] {
+  const known = new Set<number>();
+  for (const note of doc.info?.annotations ?? []) if (note.page === page && imported(doc, note.object)) known.add(note.object);
+  return [...known];
+}
+
+const importedBy = new WeakMap<object, Set<number>>();
+function imported(doc: Doc, object: number): boolean {
+  const info = doc.info!;
+  let ids = importedBy.get(info);
+  if (!ids) {
+    ids = new Set(info.annotations.flatMap((note) => (fromPdf(note, info.pages[note.page - 1]!) ? [note.object] : [])));
+    importedBy.set(info, ids);
+  }
+  return ids.has(object);
+}
+
+function showNatives(before: Doc, next: Snapshot) {
+  if (!before.info?.annotations.length) return;
+  const natives = (snapshot: Snapshot) => new Map(snapshot.markups.filter((m) => m.native).map((m) => [m.source, m.page]));
+  const [was, now] = [natives(before.present), natives(next)];
+  const pages = new Set<number>();
+  for (const [source, page] of was) if (!now.has(source)) pages.add(page);
+  for (const [source, page] of now) if (!was.has(source)) pages.add(page);
+  for (const page of pages) void before.renderer.hide(page, hiddenOn(before, next, page));
+}
+
+export function record(change: (snapshot: Snapshot) => Snapshot) {
+  const doc = activeDoc(get());
+  if (!doc) return;
+  if (!doc.info) return set({ notice: "Still reading this PDF. Try again in a moment." });
+  const next = change(doc.present);
+  if (next === doc.present) return;
+  showNatives(doc, next);
+  changeDoc(doc.id, { past: [...doc.past.slice(-HISTORY), doc.present], present: next, future: [] });
+}
+
+const touched = (markup: Markup): Markup => ({ ...markup, native: false, modified: new Date().toISOString() });
+
+export function putMarkups(changed: Markup[]) {
+  if (!changed.length) return;
+  const byId = new Map(changed.map((markup) => [markup.id, touched(markup)]));
+  record((snapshot) => ({ ...snapshot, markups: snapshot.markups.map((markup) => byId.get(markup.id) ?? markup) }));
+}
+
+export function addMarkups(added: Markup[]) {
+  if (added.length) record((snapshot) => ({ ...snapshot, markups: [...snapshot.markups, ...added] }));
+}
+
+export function removeMarkups(ids: string[]) {
+  const doomed = new Set(ids);
+  record((snapshot) => ({ ...snapshot, markups: snapshot.markups.filter((markup) => !doomed.has(markup.id) || markup.locked) }));
+  set({ selection: [] });
+}
+
+export function setScale(pages: number[], scale: SheetScale | null) {
+  record((snapshot) => {
+    const scales = { ...snapshot.scales };
+    for (const page of pages) scales[page] = scale;
+    const affected = new Set(pages);
+    const ours = new Set(activeDoc(get())?.info?.annotations.flatMap((note) => (note.data ? [note.object] : [])));
+    const stale = (m: Markup) => m.native && affected.has(m.page) && NEEDS_SCALE.has(m.kind) && ours.has(m.source!);
+    return { scales, markups: snapshot.markups.map((m) => (stale(m) ? touched(m) : m)) };
+  });
+}
+
+function timeTravel(from: "past" | "future") {
+  const doc = activeDoc(get());
+  const target = doc?.[from].at(-1);
+  if (!doc || !target) return;
+  const to = from === "past" ? "future" : "past";
+  showNatives(doc, target);
+  changeDoc(doc.id, { present: target, [from]: doc[from].slice(0, -1), [to]: [...doc[to], doc.present] });
+  const alive = new Set(target.markups.map((m) => m.id));
+  set((s) => ({ selection: s.selection.filter((id) => alive.has(id)), draft: null, preview: null }));
+}
+
+export const undo = () => timeTravel("past");
+export const redo = () => timeTravel("future");
+
+export function editsOf(doc: Doc): Edits {
+  const { markups, scales } = doc.present;
+  const original = doc.info?.annotations ?? [];
+  const kept = new Set(markups.filter((m) => m.native).map((m) => m.source));
+  const originalScale = (page: number) => doc.info?.pages[page - 1]?.scale ?? null;
+  const changedScales = Object.entries(scales).filter(([page, scale]) => JSON.stringify(scale) !== JSON.stringify(originalScale(Number(page))));
+  return {
+    markups: markups.filter((m) => !m.native).map((m) => toPdf(m, scales[m.page] ?? null)),
+    removed: original.filter((note) => imported(doc, note.object) && !kept.has(note.object)).map((note) => note.object),
+    scales: Object.fromEntries(changedScales),
+  };
+}
+
+export async function saveDoc(id: number, elsewhere = false): Promise<boolean> {
+  finishEditing();
+  const doc = get().docs.find((d) => d.id === id);
+  if (!doc) return false;
+  if (!doc.info) {
+    set({ notice: "Still reading this PDF. Try again in a moment." });
+    return false;
+  }
+  const target = elsewhere ? await chooseTarget(doc.path) : null;
+  if (elsewhere && !target) return false;
+  const writing = doc.present;
+  set({ busy: "Saving…", notice: null });
+  try {
+    const handle = await backend.save(id, target, editsOf(doc));
+    changeDoc(id, { ...handle, saved: writing, altered: false });
+    set({ busy: null });
+    return true;
+  } catch (error) {
+    fail(error);
+    return false;
+  }
+}
+
+export async function changePages(op: PageOp) {
+  finishEditing();
+  const doc = activeDoc(get());
+  if (!doc?.info) return;
+  set({ busy: op.kind === "rotate" ? "Rotating…" : "Deleting…", notice: null });
+  try {
+    await backend.changePages(doc.id, editsOf(doc), op);
+    const renderer = new PageRenderer();
+    const pages = await renderer.open(await backend.bytes(doc.id));
+    const deleted = op.kind === "delete" ? op.pages : [];
+    const follow = (page: number) => Math.min(pages.length, Math.max(1, page - deleted.filter((p) => p < page).length));
+    set((s) => ({
+      docs: s.docs.map((d) => (d.id === doc.id ? { ...d, pages, renderer, info: null, present: BLANK, saved: BLANK, past: [], future: [], altered: true, page: follow(d.page), revision: d.revision + 1 } : d)),
+      panes: s.panes.map((pane) => (pane.docId === doc.id ? { ...pane, page: follow(pane.page), back: [], forward: [] } : pane)),
+      selection: [],
+      draft: null,
+      busy: null,
+      hits: [],
+    }));
+    doc.renderer.stop();
+    await inspect(doc.id);
+  } catch (error) {
+    fail(error);
+  }
+}
+
+export async function extractPages(pages: number[]) {
+  const doc = activeDoc(get());
+  if (!doc?.info) return;
+  const path = await chooseTarget(doc.path.replace(/\.pdf$/i, "") + ` (${pages.length === 1 ? `page ${pages[0]}` : `${pages.length} pages`}).pdf`);
+  if (!path) return;
+  set({ busy: "Extracting…" });
+  try {
+    await backend.extract(doc.id, editsOf(doc), pages, path);
+    set({ busy: null });
+    await openPath(path);
+  } catch (error) {
+    fail(error);
+  }
+}
+
+export function dropDoc(id: number) {
+  const s = get();
+  const doc = s.docs.find((d) => d.id === id);
+  if (!doc) return;
+  const index = s.docs.indexOf(doc);
+  const docs = s.docs.filter((d) => d.id !== id);
+  const heir = docs[Math.min(index, docs.length - 1)];
+  set({
+    docs,
+    panes: s.panes.map((pane) => (pane.docId === id ? (heir ? { docId: heir.id, page: heir.page, back: [], forward: [] } : emptyPane()) : pane)),
+    selection: [],
+    draft: null,
+    preview: null,
+    textRects: null,
+    hits: [],
+    ...(docs.length ? {} : { split: "none" as const, panes: [emptyPane()], focused: 0 }),
+  });
+  doc.renderer.stop();
+  void backend.close(id);
+}
+
+export function closeDoc(id: number) {
+  finishEditing();
+  const doc = get().docs.find((d) => d.id === id);
+  if (!doc) return;
+  if (isDirty(doc)) set({ dialog: { kind: "unsaved", docIds: [id], quitting: false } });
+  else dropDoc(id);
+}
+
+export function mayQuit(): boolean {
+  finishEditing();
+  const dirty = get().docs.filter(isDirty);
+  if (!dirty.length) return true;
+  set({ dialog: { kind: "unsaved", docIds: dirty.map((doc) => doc.id), quitting: true } });
+  return false;
+}
+
+export async function settleUnsaved(save: boolean) {
+  const dialog = get().dialog;
+  if (dialog?.kind !== "unsaved") return;
+  set({ dialog: null });
+  for (const id of dialog.docIds) {
+    if (save && !(await saveDoc(id))) return;
+    if (!dialog.quitting) dropDoc(id);
+  }
+  if (dialog.quitting) await quit();
+}

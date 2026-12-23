@@ -1,0 +1,61 @@
+import { expect } from "@playwright/test";
+import { PDFDocument } from "pdf-lib";
+import { readFile } from "node:fs/promises";
+import { mod, onPage, openCopy, test } from "./app";
+
+test("pages, labels, bookmarks, search and split view", async ({ page }, info) => {
+  await openCopy(page, "small", info.outputPath(".").replace(/\/\.$/, ""));
+  const field = page.getByRole("textbox", { name: "Page" });
+  await expect(field).toHaveValue("A-101 - FLOOR PLAN (1 of 6)");
+  await field.click();
+  await field.fill("A-104");
+  await field.press("Enter");
+  await expect(field).toHaveValue("A-104 - FLOOR PLAN (4 of 6)");
+  await page.keyboard.press("Alt+ArrowLeft");
+  await expect(field).toHaveValue("A-101 - FLOOR PLAN (1 of 6)");
+  await page.keyboard.press("Alt+b");
+  await page.locator(".bookmark .row", { hasText: "A-105" }).click();
+  await expect(field).toHaveValue("A-105 - FLOOR PLAN (5 of 6)");
+  await page.keyboard.press("Alt+t");
+  await page.locator(".thumbnail").nth(1).click();
+  await expect(field).toHaveValue("A-102 - FLOOR PLAN (2 of 6)");
+  await page.keyboard.press(`${mod}+f`);
+  await page.getByRole("textbox", { name: "Search" }).fill("room 412");
+  await expect(page.locator(".hit")).toHaveCount(1);
+  await page.locator(".hit").click();
+  await expect(field).toHaveValue("A-104 - FLOOR PLAN (4 of 6)");
+  await page.waitForTimeout(500);
+  await page.screenshot({ path: info.outputPath("search.png") });
+  await page.getByRole("button", { name: /Split Vertical/ }).click();
+  await expect(page.locator(".viewer")).toHaveCount(2);
+});
+
+test("wheel zooms at the cursor and dragging pans", async ({ page }, info) => {
+  await openCopy(page, "small", info.outputPath(".").replace(/\/\.$/, ""));
+  const at = await onPage(page);
+  const place = () => page.locator(".viewer .page-layer").evaluate((node) => new DOMMatrix(getComputedStyle(node).transform).toFloat64Array());
+  const before = await place();
+  await page.mouse.move(...at(0.5, 0.5));
+  await page.mouse.wheel(0, -600);
+  await expect.poll(async () => (await place())[0]! / before[0]!).toBeGreaterThan(2);
+  const zoomed = await place();
+  await page.mouse.down();
+  await page.mouse.move(...at(0.6, 0.6), { steps: 4 });
+  await page.mouse.up();
+  await expect.poll(async () => (await place())[12]! - zoomed[12]!).toBeGreaterThan(50);
+  await page.keyboard.press(`${mod}+0`);
+});
+
+test("rotating and deleting pages then saving", async ({ page }, info) => {
+  const path = await openCopy(page, "small", info.outputPath(".").replace(/\/\.$/, ""));
+  await page.keyboard.press(`${mod}+Shift+Equal`);
+  await expect(page.locator(".bar-text").last()).toHaveText("30.00 x 42.00 in");
+  await page.getByRole("menuitem", { name: "Document" }).click();
+  await page.getByRole("menuitem", { name: "Delete Page" }).click();
+  await expect(page.getByRole("textbox", { name: "Page" })).toHaveValue(/of 5\)/);
+  await expect(page.locator(".unsaved")).toHaveCount(1);
+  await expect(page.locator(".thumbnail")).toHaveCount(5);
+  await page.keyboard.press(`${mod}+s`);
+  await expect(page.locator(".unsaved")).toHaveCount(0);
+  expect((await PDFDocument.load(await readFile(path))).getPageCount()).toBe(5);
+});

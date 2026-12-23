@@ -1,0 +1,111 @@
+import { invoke, isTauri } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import { open as pickFile, save as pickTarget } from "@tauri-apps/plugin-dialog";
+import type { PagePoint, Rect } from "./engine/geometry";
+import type { SheetScale } from "./engine/scale";
+
+export type Matrix = [number, number, number, number, number, number];
+export type Handle = { id: number; path: string; name: string };
+export type PageInfo = { width: number; height: number; matrix: Matrix; scale: SheetScale | null };
+export type Bookmark = { title: string; page: number | null; level: number };
+export type PdfAnnotation = {
+  object: number;
+  page: number;
+  subtype: string;
+  intent: string;
+  rect: Rect;
+  points: PagePoint[];
+  strokes: PagePoint[][];
+  quads: Rect[];
+  callout: PagePoint[];
+  inset: [number, number, number, number] | null;
+  color: string | null;
+  fill: string | null;
+  width: number;
+  dashed: boolean;
+  opacity: number;
+  cloud: boolean;
+  arrowStart: boolean;
+  arrowEnd: boolean;
+  contents: string;
+  subject: string;
+  author: string;
+  created: string;
+  modified: string;
+  appearance: string;
+  align: number;
+  data: string | null;
+  dataMatrix: Matrix | null;
+};
+export type DocumentInfo = { pages: PageInfo[]; bookmarks: Bookmark[]; annotations: PdfAnnotation[]; locked: boolean };
+export type Edits = { markups: object[]; removed: number[]; scales: Record<number, SheetScale | null> };
+export type PageOp = { kind: "rotate"; pages: number[]; degrees: number } | { kind: "delete"; pages: number[] };
+
+export const native = isTauri();
+export const mac = /Mac/.test(navigator.userAgent);
+
+async function viaBridge<T>(command: string, args: object): Promise<T> {
+  const reply = (await (await fetch("/__bridge", { method: "POST", body: JSON.stringify({ command, args }) })).json()) as { ok: T; error?: string };
+  if (reply.error) throw new Error(reply.error);
+  return reply.ok;
+}
+
+async function call<T>(command: string, args: object): Promise<T> {
+  if (import.meta.env.DEV && !native) return viaBridge<T>(command, args);
+  try {
+    return await invoke<T>(command, args as Record<string, unknown>);
+  } catch (error) {
+    throw new Error(String(error));
+  }
+}
+
+export const backend = {
+  open: (path: string) => call<Handle>("open", { path }),
+  bytes: async (id: number): Promise<ArrayBuffer> => {
+    const reply = await call<ArrayBuffer | string>("bytes", { id });
+    return typeof reply === "string" ? (Uint8Array.from(atob(reply), (c) => c.charCodeAt(0)).buffer as ArrayBuffer) : reply;
+  },
+  inspect: (id: number) => call<DocumentInfo>("inspect", { id }),
+  close: (id: number) => call<void>("close", { id }),
+  save: (id: number, path: string | null, edits: Edits) => call<Handle>("save", { id, path, edits }),
+  changePages: (id: number, edits: Edits, op: PageOp) => call<void>("change_pages", { id, edits, op }),
+  extract: (id: number, edits: Edits, pages: number[], path: string) => call<void>("extract", { id, edits, pages, path }),
+  writeText: (path: string, content: string) => call<void>("write_text", { path, content }),
+  requested: () => (native ? call<string[]>("requested", {}) : Promise.resolve(new URLSearchParams(location.search).getAll("open"))),
+};
+
+const PDF = [{ name: "PDF", extensions: ["pdf"] }];
+
+export async function choosePdfs(): Promise<string[]> {
+  if (!native) return [];
+  return (await pickFile({ multiple: true, filters: PDF })) ?? [];
+}
+
+export async function chooseTarget(suggested: string, extension = "pdf"): Promise<string | null> {
+  if (!native) return null;
+  return pickTarget({ defaultPath: suggested, filters: extension === "pdf" ? PDF : [{ name: extension.toUpperCase(), extensions: [extension] }] });
+}
+
+export function onFiles(open: (paths: string[]) => void, hovering: (over: boolean) => void): () => void {
+  if (!native) return () => {};
+  const stops = [
+    listen("files-requested", () => void backend.requested().then(open)),
+    getCurrentWebview().onDragDropEvent(({ payload }) => {
+      hovering(payload.type === "enter" || payload.type === "over");
+      if (payload.type === "drop") open(payload.paths.filter((path) => path.toLowerCase().endsWith(".pdf")));
+    }),
+  ];
+  return () => stops.forEach((stop) => void stop.then((run) => run()));
+}
+
+export function onQuit(allowed: () => boolean): () => void {
+  if (!native) return () => {};
+  const stop = getCurrentWindow().onCloseRequested((event) => {
+    if (!allowed()) event.preventDefault();
+  });
+  return () => void stop.then((run) => run());
+}
+
+export const quit = () => (native ? getCurrentWindow().destroy() : Promise.resolve());

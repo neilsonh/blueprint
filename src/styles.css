@@ -57,15 +57,13 @@ svg.menu-keys { width: 40px; }
 .menu-line { height: 1px; margin: 4px 0; background: var(--edge); }
 
 .tool-bar { height: 34px; flex: none; background: var(--bar); border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 1px; padding: 0 6px; overflow: hidden; }
+.divider { width: 1px; height: 16px; margin: 0 6px; flex: none; background: #666; }
+.page-badge { width: 32px; height: 24px; display: grid; place-items: center; border: 1px solid #6a6a6a; border-radius: var(--radius); }
 .grip { width: 3px; height: 16px; margin: 0 7px; flex: none; background: radial-gradient(circle, #777 0.8px, transparent 1px) 0 0 / 3px 4px; }
 .tool, .bar-button, .toggle { width: 28px; height: 26px; flex: none; display: grid; place-items: center; border-radius: var(--radius); }
 .tool:hover:not(:disabled), .bar-button:hover:not(:disabled), .toggle:hover:not(:disabled) { background: var(--raised); }
 .tool:active:not(:disabled), .bar-button:active:not(:disabled), .rail-button:active, .button:active:not(:disabled) { transform: scale(0.96); }
 .tool[aria-pressed="true"], .bar-button[aria-pressed="true"], .toggle[aria-pressed="true"] { background: var(--accent); }
-.tool[aria-label="Highlight"] { color: #ffd966; }
-.tool[aria-label="Pen"] { color: #6cb8f0; }
-.tool.measure::after { content: ""; grid-area: 1 / 1; width: 23px; height: 23px; border: 1px dotted var(--measure); border-width: 0 0 1px 1px; }
-.tool.measure > svg { grid-area: 1 / 1; }
 .toggle { width: 24px; height: 24px; }
 
 .properties-bar { height: 32px; flex: none; background: var(--bar); border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: 12px; padding: 0 10px; white-space: nowrap; overflow: hidden; }
@@ -94,6 +92,7 @@ svg.menu-keys { width: 40px; }
 .panel { position: relative; flex: none; background: var(--panel); border-right: 2px solid var(--line); display: flex; flex-direction: column; min-height: 0; }
 .panel.right { border-right: 0; border-left: 2px solid var(--line); }
 .panel-head { height: 28px; flex: none; display: flex; align-items: center; padding: 0 10px; font-size: 13px; font-weight: 600; }
+.panel-head button { display: flex; align-items: center; gap: 8px; height: 24px; font-weight: 600; }
 .panel-body { flex: 1; min-height: 0; overflow-y: auto; padding: 4px 10px 12px; display: flex; flex-direction: column; gap: 6px; }
 .panel-body.flush { display: block; padding: 0; }
 .panel-body h3 { margin-top: 8px; padding-bottom: 4px; border-bottom: 1px solid var(--edge); }
@@ -121,7 +120,7 @@ svg.menu-keys { width: 40px; }
 .thumbnail canvas { background: #fff; outline: 1px solid #111; }
 .thumbnail:hover canvas { outline: 2px solid #8a8a8a; }
 .thumbnail.chosen canvas { outline: 3px solid #6aa9d8; }
-.thumbnail.on canvas { outline: 3px solid var(--accent-bright); }
+.thumbnail.on canvas { outline: 4px solid var(--accent-bright); }
 .thumbnail-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .bookmark { position: absolute; inset: 0 0 auto 0; height: 26px; display: flex; align-items: center; padding-right: 6px; }
@@ -157,11 +156,15 @@ svg.menu-keys { width: 40px; }
 .checks label, .check { display: flex; align-items: center; gap: 6px; }
 .search-status { display: flex; align-items: center; color: var(--muted); min-height: 24px; }
 .search-status span { flex: 1; }
-.hit { position: absolute; inset: 0 0 auto 0; width: 100%; height: 46px; padding: 0 10px; display: flex; flex-direction: column; justify-content: center; text-align: left; border-bottom: 1px solid #363636; }
-.hit:hover { background: var(--raised); }
-.hit.on { background: var(--accent); }
-.hit-page { font-weight: 600; }
-.hit-text { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: #cfcfcf; }
+.hit-row { position: absolute; inset: 0 0 auto 0; height: 25px; display: flex; align-items: center; gap: 7px; padding: 0 8px 0 28px; }
+.hit-row.page { padding-left: 4px; background: #353535; font-weight: 600; }
+.hit-row:hover { background: var(--raised); }
+.hit-row.on { background: var(--accent); }
+.hit-row > input, .twist { flex: none; }
+.twist { width: 17px; height: 25px; display: grid; place-items: center; }
+.hit { flex: 1; min-width: 0; height: 100%; text-align: left; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.hit-actions { display: flex; align-items: center; justify-content: space-between; }
+.hit-actions label { display: flex; align-items: center; gap: 6px; }
 .hit mark { background: #ffd400; color: #111; }
 
 .tabs { height: 28px; flex: none; background: var(--rail); display: flex; }

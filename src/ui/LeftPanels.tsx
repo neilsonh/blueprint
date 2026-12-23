@@ -1,4 +1,4 @@
-import { BookmarkSimple, Briefcase, FolderOpen, SquaresFour, Triangle, X, type Icon } from "@phosphor-icons/react";
+import { CaretDown, Triangle, X } from "@phosphor-icons/react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { boundsOf } from "../engine/geometry";
@@ -11,12 +11,13 @@ import { activeDoc, activePage, get, setSettings, useSlice, useStore, type Chest
 import { setTool, stampBox, STAMPS } from "../state/tools";
 import { fileName, ListToggle } from "./Bars";
 import { showMenu } from "./ContextMenu";
+import { Bookmarks as BookmarksIcon, Chest, Files as FilesIcon, PeakIcon, Thumbs, type Glyph } from "./glyphs";
 
-const PANELS: [LeftPanel, string, Icon][] = [
-  ["files", "File Access", FolderOpen],
-  ["thumbnails", "Thumbnails", SquaresFour],
-  ["bookmarks", "Bookmarks", BookmarkSimple],
-  ["chest", "Tool Chest", Briefcase],
+const PANELS: [LeftPanel, string, Glyph][] = [
+  ["files", "File Access", FilesIcon],
+  ["thumbnails", "Thumbnails", Thumbs],
+  ["chest", "Tool Chest", Chest],
+  ["bookmarks", "Bookmarks", BookmarksIcon],
 ];
 
 export function LeftRail() {
@@ -25,7 +26,7 @@ export function LeftRail() {
     <nav className="rail" aria-label="Panels">
       {PANELS.map(([id, label, Glyph]) => (
         <button key={id} className="rail-button" aria-label={label} title={label} aria-pressed={left === id} onClick={() => setSettings({ left: left === id ? null : id })}>
-          <Glyph size={19} />
+          <Glyph />
         </button>
       ))}
       <span className="spacer" />
@@ -64,7 +65,17 @@ export function LeftPanels() {
   const title = PANELS.find(([id]) => id === s.left)![1];
   return (
     <aside className="panel" style={{ width: s.width }} aria-label={title}>
-      <header className="panel-head">{title}</header>
+      <header className="panel-head">
+        <button
+          onClick={(event) => {
+            const { left, bottom } = event.currentTarget.getBoundingClientRect();
+            showMenu(left, bottom, PANELS.map(([id, label]) => ({ label, run: () => setSettings({ left: id }) })));
+          }}
+        >
+          {title}
+          <CaretDown size={11} />
+        </button>
+      </header>
       {s.left === "files" ? <Files /> : s.left === "chest" ? <ToolChest /> : !s.doc ? <p className="empty">Open a PDF to see its {s.left}.</p> : s.left === "thumbnails" ? <Thumbnails key={`${s.doc.id}:${s.doc.revision}`} doc={s.doc} /> : <Bookmarks doc={s.doc} />}
       <Resizer side="left" width={s.width} min={170} max={760} onResize={(leftWidth) => setSettings({ leftWidth })} />
     </aside>
@@ -194,9 +205,9 @@ function Thumbnails({ doc }: { doc: Doc }) {
         </div>
       </div>
       <footer className="panel-foot">
-        <Triangle size={9} />
+        <PeakIcon size={14} />
         <input type="range" aria-label="Thumbnail size" min={64} max={300} value={width} onChange={(event) => setSettings({ thumbnailWidth: Number(event.target.value) })} />
-        <Triangle size={14} />
+        <PeakIcon size={24} />
       </footer>
     </>
   );

@@ -1,4 +1,4 @@
-import { CaretDown, CaretUp, Gear, MagnifyingGlass, Ruler, type Icon } from "@phosphor-icons/react";
+import { CaretDown, CaretRight, CaretUp } from "@phosphor-icons/react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { PRESETS } from "../engine/scale";
@@ -6,15 +6,16 @@ import { formatQuantity, quantityOf, type Quantity } from "../markup/measure";
 import { MEASURES, STATUSES, type Markup, type Status } from "../markup/types";
 import { runCommand } from "../state/commands";
 import { putMarkups, setScale } from "../state/documents";
-import { clearSearch, search, showHit } from "../state/search";
+import { clearSearch, highlightHits, search, showHit } from "../state/search";
 import { activeDoc, activePage, get, scaleOf, selected, setSettings, useSlice, useStore, type RightPanel } from "../state/store";
+import { Cog, Lens, RulerFlat, type Glyph } from "./glyphs";
 import { Resizer } from "./LeftPanels";
 import { NumberField, StyleControls, useStyleTarget } from "./StyleControls";
 
-const PANELS: [RightPanel, string, Icon][] = [
-  ["properties", "Properties", Gear],
-  ["measurements", "Measurements", Ruler],
-  ["search", "Search", MagnifyingGlass],
+const PANELS: [RightPanel, string, Glyph][] = [
+  ["properties", "Properties", Cog],
+  ["measurements", "Measurements", RulerFlat],
+  ["search", "Search", Lens],
 ];
 
 export function RightRail() {
@@ -23,7 +24,7 @@ export function RightRail() {
     <nav className="rail right" aria-label="Tools panels">
       {PANELS.map(([id, label, Glyph]) => (
         <button key={id} className="rail-button" aria-label={label} title={label} aria-pressed={right === id} onClick={() => setSettings({ right: right === id ? null : id })}>
-          <Glyph size={19} />
+          <Glyph />
         </button>
       ))}
     </nav>
@@ -186,7 +187,33 @@ function Search() {
     return () => window.clearTimeout(timer);
   }, [query, wholeWord, matchCase, pages, key]);
   useEffect(() => clearSearch, []);
-  const list = useVirtualizer({ count: s.hits.length, getScrollElement: () => panel.current, estimateSize: () => 46, overscan: 8 });
+  const [checked, setChecked] = useState<ReadonlySet<number>>(new Set());
+  const [closed, setClosed] = useState<ReadonlySet<number>>(new Set());
+  useEffect(() => {
+    setChecked(new Set());
+    setClosed(new Set());
+  }, [query, wholeWord, matchCase, pages, key]);
+  const rows = useMemo(() => {
+    const out: ({ page: number; hits: number[] } | number)[] = [];
+    let group: { page: number; hits: number[] } | null = null;
+    s.hits.forEach((hit, i) => {
+      if (group?.page !== hit.page) out.push((group = { page: hit.page, hits: [] }));
+      group.hits.push(i);
+      if (!closed.has(hit.page)) out.push(i);
+    });
+    return out;
+  }, [s.hits, closed]);
+  const toggle = (indexes: number[], on: boolean) =>
+    setChecked((now) => {
+      const next = new Set(now);
+      for (const i of indexes) on ? next.add(i) : next.delete(i);
+      return next;
+    });
+  const list = useVirtualizer({ count: rows.length, getScrollElement: () => panel.current, estimateSize: () => 25, overscan: 12 });
+  const place = rows.indexOf(s.active);
+  useEffect(() => {
+    if (place >= 0) list.scrollToIndex(place, { align: "auto" });
+  }, [place]);
   const [done, total] = progress;
   const searching = done < total;
   return (
@@ -217,17 +244,47 @@ function Search() {
           <button className="toggle" aria-label="Previous result" disabled={!s.hits.length} onClick={() => showHit(s.active - 1)}><CaretUp size={14} /></button>
           <button className="toggle" aria-label="Next result" disabled={!s.hits.length} onClick={() => showHit(s.active + 1)}><CaretDown size={14} /></button>
         </div>
+        {s.hits.length > 0 && (
+          <div className="hit-actions">
+            <label><input type="checkbox" checked={checked.size === s.hits.length} onChange={(event) => toggle(s.hits.map((_, i) => i), event.target.checked)} />Check all</label>
+            <button className="button small" disabled={!checked.size} onClick={() => highlightHits([...checked])}>Highlight Checked</button>
+          </div>
+        )}
       </div>
       <div className="panel-body flush" ref={panel}>
         <div style={{ height: list.getTotalSize(), position: "relative" }}>
           {list.getVirtualItems().map((item) => {
-            const hit = s.hits[item.index];
+            const row = rows[item.index]!;
+            if (typeof row !== "number") {
+              const label = s.doc?.pages[row.page - 1]?.label ?? String(row.page);
+              const shut = closed.has(row.page);
+              return (
+                <div key={`page-${row.page}`} className="hit-row page" style={{ transform: `translateY(${item.start}px)` }}>
+                  <button
+                    className="twist"
+                    aria-label={shut ? `Expand ${label}` : `Collapse ${label}`}
+                    onClick={() =>
+                      setClosed((now) => {
+                        const next = new Set(now);
+                        if (!next.delete(row.page)) next.add(row.page);
+                        return next;
+                      })
+                    }
+                  >
+                    {shut ? <CaretRight size={11} /> : <CaretDown size={11} />}
+                  </button>
+                  <input type="checkbox" aria-label={`Check all on ${label}`} checked={row.hits.every((i) => checked.has(i))} onChange={(event) => toggle(row.hits, event.target.checked)} />
+                  <button className="hit" onClick={() => showHit(row.hits[0]!)}>{label} ({row.hits.length})</button>
+                </div>
+              );
+            }
+            const hit = s.hits[row];
             if (!hit) return null;
             return (
-              <button key={item.key} className={`hit${item.index === s.active ? " on" : ""}`} style={{ transform: `translateY(${item.start}px)` }} onClick={() => showHit(item.index)}>
-                <span className="hit-page">{s.doc?.pages[hit.page - 1]?.label}</span>
-                <span className="hit-text">{hit.before}<mark>{hit.match}</mark>{hit.after}</span>
-              </button>
+              <div key={row} className={`hit-row${row === s.active ? " on" : ""}`} style={{ transform: `translateY(${item.start}px)` }}>
+                <input type="checkbox" aria-label={`Check result ${row + 1}`} checked={checked.has(row)} onChange={(event) => toggle([row], event.target.checked)} />
+                <button className="hit" onClick={() => showHit(row)}>{hit.before}<mark>{hit.match}</mark>{hit.after}</button>
+              </div>
             );
           })}
         </div>

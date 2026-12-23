@@ -1,14 +1,14 @@
-import { CaretDown, CaretLeft, CaretLineLeft, CaretLineRight, CaretRight, CheckFat, CircleHalf, ArrowCircleLeft, ArrowCircleRight, FileText, ListBullets, Magnet, X } from "@phosphor-icons/react";
+import { CaretDown, CaretRight, CheckFat, X } from "@phosphor-icons/react";
 import { Menubar } from "radix-ui";
 import { Fragment, useEffect, useState } from "react";
 import { mac, native } from "../bridge";
 import { formatQuantity, quantityOf } from "../markup/measure";
 import { LABELS } from "../markup/types";
-import { command, keysText, MENUS, runCommand, TOOLBAR, type Command } from "../state/commands";
+import { command, keysText, MENUS, runCommand, TOOLBAR, type Command, type MenuEntry } from "../state/commands";
 import { closeDoc, goToPage, openPath, showDoc } from "../state/documents";
 import { activeDoc, activePage, get, isDirty, scaleOf, selected, set, setSettings, useSlice, useStore } from "../state/store";
 import { setTool } from "../state/tools";
-import { Beside, FitPage, FitWidth, Lone, Stacked } from "./glyphs";
+import { ICONS, ListLines, PageIcon } from "./glyphs";
 import { showMenu } from "./ContextMenu";
 import { StyleControls } from "./StyleControls";
 
@@ -22,7 +22,7 @@ export function MenuBar() {
             <Menubar.Trigger className="menu-title">{title}</Menubar.Trigger>
             <Menubar.Portal>
               <Menubar.Content className="menu" align="start" sideOffset={2} onCloseAutoFocus={(event) => event.preventDefault()}>
-                {ids.map((id, i) => (id === "-" ? <Menubar.Separator key={i} className="menu-line" /> : <MenuCommand key={id} item={command(id)} />))}
+                <MenuEntries entries={ids} />
                 {title === "File" && recents.length > 0 && (
                   <Menubar.Sub>
                     <Menubar.SubTrigger className="menu-item">
@@ -53,12 +53,34 @@ export function MenuBar() {
 
 export const fileName = (path: string) => path.split(/[\\/]/).at(-1) ?? path;
 
+function MenuEntries({ entries }: { entries: MenuEntry[] }) {
+  return entries.map((entry, i) => {
+    if (entry === "-") return <Menubar.Separator key={i} className="menu-line" />;
+    if (typeof entry === "string") return <MenuCommand key={entry} item={command(entry)} />;
+    return (
+      <Menubar.Sub key={entry[0]}>
+        <Menubar.SubTrigger className="menu-item">
+          <span />
+          {entry[0]}
+          <CaretRight className="menu-keys" />
+        </Menubar.SubTrigger>
+        <Menubar.Portal>
+          <Menubar.SubContent className="menu">
+            <MenuEntries entries={entry[1]} />
+          </Menubar.SubContent>
+        </Menubar.Portal>
+      </Menubar.Sub>
+    );
+  });
+}
+
 function MenuCommand({ item }: { item: Command }) {
   const ready = !item.ready || item.ready(get());
   const on = item.on?.(get());
+  const Glyph = ICONS[item.id];
   return (
     <Menubar.Item className="menu-item" disabled={!ready} onSelect={() => window.setTimeout(() => runCommand(item.id))}>
-      <span>{on ? <CheckFat weight="fill" size={11} /> : item.icon && <item.icon size={16} />}</span>
+      <span>{on ? <CheckFat weight="fill" size={11} /> : Glyph && <Glyph size={17} />}</span>
       {item.label}
       {item.keys && <kbd className="menu-keys">{keysText(item.keys)}</kbd>}
     </Menubar.Item>
@@ -69,7 +91,7 @@ function ToolButton({ id }: { id: string }) {
   const item = command(id);
   const ready = useStore((s) => !item.ready || item.ready(s));
   const on = useStore((s) => item.on?.(s) ?? false);
-  const Glyph = item.icon!;
+  const Glyph = ICONS[id]!;
   return (
     <button
       className={`tool${item.measure ? " measure" : ""}`}
@@ -83,7 +105,7 @@ function ToolButton({ id }: { id: string }) {
         if (tool.kind === "draw") setTool(tool, true);
       }}
     >
-      <Glyph size={19} />
+      <Glyph />
     </button>
   );
 }
@@ -94,9 +116,7 @@ export function ToolBar() {
       {TOOLBAR.map((group, i) => (
         <Fragment key={i}>
           {i > 0 && <span className="grip" />}
-          {group.map((id) => (
-            <ToolButton key={id} id={id} />
-          ))}
+          {group.map((id) => (id === "|" ? <span key={id} className="divider" /> : <ToolButton key={id} id={id} />))}
         </Fragment>
       ))}
     </div>
@@ -122,7 +142,7 @@ export function PropertiesBar() {
         </>
       ) : s.name ? (
         <>
-          <FileText size={18} />
+          <span className="page-badge"><PageIcon size={18} /></span>
           <span>
             <strong>Name:</strong> {s.name.replace(/\.pdf$/i, "")}
           </span>
@@ -209,18 +229,19 @@ export function jumpTo(text: string): boolean {
   return true;
 }
 
-function BarButton({ id, children }: { id: string; children: React.ReactNode }) {
+function BarButton({ id }: { id: string }) {
   const item = command(id);
   const ready = useStore((s) => !item.ready || item.ready(s));
   const on = useStore((s) => item.on?.(s) ?? false);
+  const Glyph = ICONS[id]!;
   return (
-    <button className="bar-button" aria-label={item.label} aria-pressed={item.on ? on : undefined} title={item.keys ? `${item.label} (${keysText(item.keys)})` : item.label} disabled={!ready} onClick={() => runCommand(id)}>
-      {children}
+    <button className="bar-button" aria-label={item.label} aria-pressed={item.on ? on && ready : undefined} title={item.keys ? `${item.label} (${keysText(item.keys)})` : item.label} disabled={!ready} onClick={() => runCommand(id)}>
+      <Glyph size={18} />
     </button>
   );
 }
 
-const ICON = 17;
+const bar = (...ids: string[]) => ids.map((id) => <BarButton key={id} id={id} />);
 
 export function BottomBar() {
   const s = useSlice((st) => {
@@ -228,39 +249,22 @@ export function BottomBar() {
     const size = doc?.pages[activePage(st) - 1];
     return { scale: scaleOf(doc, activePage(st))?.label ?? "Scale Not Set", size: size ? `${(size.width / 72).toFixed(2)} x ${(size.height / 72).toFixed(2)} in` : "", has: !!doc };
   });
-  const tool = (id: string) => {
-    const Glyph = command(id).icon!;
-    return (
-      <BarButton id={id}>
-        <Glyph size={ICON} />
-      </BarButton>
-    );
-  };
   return (
     <div className="bottom-bar">
       <div className="bar-side">
-        <BarButton id="view.single"><Lone size={ICON} /></BarButton>
-        <BarButton id="view.splitVertical"><Beside size={ICON} /></BarButton>
-        <BarButton id="view.splitHorizontal"><Stacked size={ICON} /></BarButton>
-        <BarButton id="view.fitPage"><FitPage size={ICON} /></BarButton>
-        <BarButton id="view.fitWidth"><FitWidth size={ICON} /></BarButton>
+        {bar("view.single", "view.splitVertical", "view.splitHorizontal")}
+        <span className="divider" />
+        {bar("view.fitPage", "view.fitWidth")}
       </div>
       <div className="bar-middle">
-        {tool("view.pan")}
-        {tool("view.select")}
-        {tool("view.selectText")}
-        {tool("view.zoom")}
-        <BarButton id="view.first"><CaretLineLeft size={ICON} /></BarButton>
-        <BarButton id="view.previous"><CaretLeft size={ICON} /></BarButton>
+        {bar("view.pan", "view.select", "view.selectText", "view.zoom", "view.first", "view.previous")}
         <PageField />
-        <BarButton id="view.next"><CaretRight size={ICON} /></BarButton>
-        <BarButton id="view.last"><CaretLineRight size={ICON} /></BarButton>
-        <BarButton id="view.back"><ArrowCircleLeft size={ICON} /></BarButton>
-        <BarButton id="view.forward"><ArrowCircleRight size={ICON} /></BarButton>
+        {bar("view.next", "view.last")}
+        <span className="divider" />
+        {bar("view.back", "view.forward")}
       </div>
       <div className="bar-side end">
-        <BarButton id="view.snap"><Magnet size={ICON} /></BarButton>
-        <BarButton id="view.dim"><CircleHalf size={ICON} /></BarButton>
+        {bar("view.dim")}
         {s.has && (
           <>
             <button className="bar-text" title="Set the scale for this page" onClick={() => set({ dialog: { kind: "scale", distance: null } })}>
@@ -278,7 +282,7 @@ export function ListToggle() {
   const open = useStore((s) => s.settings.listOpen);
   return (
     <button className="rail-button" aria-label="Markups List" aria-pressed={open} title={`Markups List (${keysText("alt+l")})`} onClick={() => setSettings({ listOpen: !open })}>
-      <ListBullets size={19} />
+      <ListLines size={18} />
     </button>
   );
 }

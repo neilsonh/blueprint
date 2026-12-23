@@ -11,7 +11,7 @@ async function drawEverything(page: Page) {
   for (const [i, name] of names.entries()) {
     const x = 0.12 + (i % 6) * 0.13;
     const y = 0.08 + Math.floor(i / 6) * 0.22;
-    const button = page.locator(".tool-bar").getByRole("button", { name: new RegExp(`^${name.replace("+", "\\+")}`) });
+    const button = page.locator(".tool-bar").getByRole("button", { name: new RegExp(`^${name.replace("+", "\\+")}( \\(|$)`) });
     await button.first().click();
     if (name === "Stamp") await clickOn(page, [x + 0.05, y + 0.05]);
     else if (CLICKED.includes(name)) {

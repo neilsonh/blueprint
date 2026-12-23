@@ -21,11 +21,14 @@ test("pages, labels, bookmarks, search and split view", async ({ page }, info) =
   await expect(field).toHaveValue("A-102 - FLOOR PLAN (2 of 6)");
   await page.keyboard.press(`${mod}+f`);
   await page.getByRole("textbox", { name: "Search" }).fill("room 412");
-  await expect(page.locator(".hit")).toHaveCount(1);
-  await page.locator(".hit").click();
+  await expect(page.locator(".hit-row")).toHaveCount(2);
+  await page.locator(".hit-row:not(.page) .hit").click();
   await expect(field).toHaveValue("A-104 - FLOOR PLAN (4 of 6)");
   await page.waitForTimeout(500);
   await page.screenshot({ path: info.outputPath("search.png") });
+  await page.getByRole("checkbox", { name: "Check all", exact: true }).check();
+  await page.getByRole("button", { name: "Highlight Checked" }).click();
+  await expect(page.locator(".unsaved")).toHaveCount(1);
   await page.getByRole("button", { name: /Split Vertical/ }).click();
   await expect(page.locator(".viewer")).toHaveCount(2);
 });

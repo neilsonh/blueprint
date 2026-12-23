@@ -1,7 +1,8 @@
 import type { Rect } from "../engine/geometry";
 import { selectionRects } from "../engine/textSelect";
-import { goToPage } from "./documents";
-import { activeDoc, get, set, type SearchHit } from "./store";
+import { createMarkup } from "../markup/types";
+import { addMarkups, goToPage } from "./documents";
+import { activeDoc, get, set, styleFor, type SearchHit } from "./store";
 
 const MAX_HITS = 5000;
 const CONTEXT = 36;
@@ -65,4 +66,11 @@ export function showHit(index: number) {
 export function clearSearch() {
   run++;
   set({ hits: [], activeHit: -1 });
+}
+
+export function highlightHits(indexes: number[]) {
+  const s = get();
+  const style = { ...styleFor(s, "texthighlight"), color: styleFor(s, "highlight").color };
+  const chosen = indexes.sort((a, b) => a - b).flatMap((i) => s.hits[i] ?? []);
+  addMarkups(chosen.map((hit) => ({ ...createMarkup("texthighlight", hit.page, hit.rects.flatMap((r) => [{ x: r.x, y: r.y }, { x: r.x + r.width, y: r.y + r.height }]), style, s.settings.author), comment: hit.match })));
 }

@@ -36,7 +36,7 @@ export function paste(at?: PagePoint) {
   const now = new Date().toISOString();
   const made = copied.map((markup) => ({ ...moveBy({ ...markup, locked: false }, dx, dy), id: crypto.randomUUID(), page, source: null, native: false, created: now, modified: now, author: get().settings.author }));
   addMarkups(made);
-  set({ selection: made.map((markup) => markup.id), tool: { kind: "select" } });
+  set({ selection: made.map((markup) => markup.id), tool: get().tool.kind === "select" ? { kind: "select" } : { kind: "pan" } });
 }
 
 export function duplicate() {

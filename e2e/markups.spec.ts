@@ -1,9 +1,9 @@
 import { expect, type Page } from "@playwright/test";
 import { readFile, writeFile } from "node:fs/promises";
 import { PDFArray, PDFDict, PDFDocument, PDFName } from "pdf-lib";
-import { clickOn, dragOn, listed, mod, openCopy, openPdf, pickScale, showList, test } from "./app";
+import { clickOn, dragOn, everyRow, expectListed, mod, openCopy, openPdf, pickScale, showList, test } from "./app";
 
-const DRAGGED = ["Text Box", "Callout", "Cloud", "Line", "Arrow", "Arc", "Dimension", "Rectangle", "Ellipse", "Polygon", "Pen", "Highlight", "Length", "Area", "Perimeter", "Diameter", "Radius", "Volume"];
+const DRAGGED = ["Text Box", "Callout", "Cloud", "Line", "Arrow", "Arc", "Dimension", "Rectangle", "Ellipse", "Polygon", "Pen", "Highlight", "Length", "Area", "Perimeter", "Diameter", "Center Radius", "Volume"];
 const CLICKED = ["Polyline", "Polylength", "Angle", "Count"];
 
 async function drawEverything(page: Page) {
@@ -43,12 +43,13 @@ for (const pageNumber of [1, 3]) {
     await pickScale(page, `1/8" = 1'-0"`);
     const total = await drawEverything(page);
     await showList(page);
-    await expect(listed(page)).toHaveText(String(total));
+    await expectListed(page, total);
     await page.keyboard.press("Escape");
     await page.keyboard.press("Escape");
     await page.waitForTimeout(400);
     const drawn = await page.locator(".viewer").screenshot({ path: info.outputPath("drawn.png") });
-    const rows = await page.locator(".list-row:not(.head)").allInnerTexts();
+    const rows = await everyRow(page);
+    expect(rows).toHaveLength(total);
     const original = await readFile(path);
     await page.keyboard.press(`${mod}+s`);
     await expect(page.locator(".unsaved")).toHaveCount(0);
@@ -63,8 +64,8 @@ for (const pageNumber of [1, 3]) {
     await openPdf(page, path);
     for (let i = 1; i < pageNumber; i++) await page.keyboard.press("PageDown");
     await showList(page);
-    await expect(listed(page)).toHaveText(String(total));
-    expect(await page.locator(".list-row:not(.head)").allInnerTexts()).toEqual(rows);
+    await expectListed(page, total);
+    expect(await everyRow(page)).toEqual(rows);
     await page.waitForTimeout(600);
     await page.locator(".viewer").screenshot({ path: info.outputPath("reopened.png") });
 
@@ -74,7 +75,7 @@ for (const pageNumber of [1, 3]) {
     await openPdf(page, foreign);
     for (let i = 1; i < pageNumber; i++) await page.keyboard.press("PageDown");
     await showList(page);
-    await expect(listed(page)).toHaveText(String(total - 1));
+    await expectListed(page, total - 1);
     await page.waitForTimeout(600);
     await page.locator(".viewer").screenshot({ path: info.outputPath("elsewhere.png") });
     expect(drawn.length).toBeGreaterThan(0);
@@ -86,18 +87,18 @@ test("moving, undoing, copying and deleting a markup", async ({ page }, info) =>
   await showList(page);
   await page.keyboard.press("r");
   await dragOn(page, [0.3, 0.3], [0.5, 0.5]);
-  await expect(listed(page)).toHaveText("1");
-  await expect(page.locator(".properties-kind")).toHaveText("Rectangle");
+  await expectListed(page, 1);
+  await expect(page.locator(".properties-kind")).toHaveAttribute("aria-label", "Rectangle");
   await page.keyboard.press(`${mod}+c`);
   await page.keyboard.press(`${mod}+v`);
-  await expect(listed(page)).toHaveText("2");
+  await expectListed(page, 2);
   await page.keyboard.press("Delete");
-  await expect(listed(page)).toHaveText("1");
+  await expectListed(page, 1);
   await page.keyboard.press(`${mod}+z`);
-  await expect(listed(page)).toHaveText("2");
+  await expectListed(page, 2);
   await page.keyboard.press(`${mod}+z`);
   await page.keyboard.press(`${mod}+z`);
-  await expect(listed(page)).toHaveText("0");
+  await expectListed(page, 0);
   await expect(page.locator(".unsaved")).toHaveCount(0);
 });
 
@@ -117,11 +118,53 @@ test("closing with unsaved changes asks first", async ({ page }, info) => {
 test("calibrating sets the scale that measurements use", async ({ page }, info) => {
   await openCopy(page, "plain", info.outputPath(".").replace(/\/\.$/, ""));
   await showList(page);
-  await page.getByRole("button", { name: "Calibrate" }).first().click();
+  await page.getByRole("button", { name: "Set Scale…", exact: true }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Calibrate Instead" }).click();
   await dragOn(page, [0.1, 0.05], [0.5, 0.05]);
   await page.getByRole("dialog").getByRole("textbox").fill("40'");
   await page.getByRole("dialog").getByRole("button", { name: "Set Scale" }).click();
   await page.keyboard.press("Shift+Alt+l");
   await dragOn(page, [0.1, 0.05], [0.5, 0.05]);
   await expect(page.locator(".list-row:not(.head)")).toContainText("40'-0\"");
+});
+
+test("toolbars, columns, line ends and captions follow the settings", async ({ page }, info) => {
+  await openCopy(page, "plain", info.outputPath(".").replace(/\/\.$/, ""));
+  await showList(page);
+  const bar = page.getByRole("toolbar", { name: "Tools" });
+  await bar.getByRole("group", { name: "Shapes" }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Rotation" }).click();
+  await expect(bar.getByRole("group", { name: "Rotation" })).toHaveCount(0);
+  await bar.getByRole("group", { name: "Shapes" }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Zoom" }).click();
+  await expect(bar.getByRole("group", { name: "Zoom" })).toHaveCount(1);
+  await page.keyboard.press("l");
+  await dragOn(page, [0.3, 0.3], [0.6, 0.5]);
+  await page.getByRole("button", { name: "End", exact: true }).first().click();
+  await page.getByRole("menuitem", { name: "Closed arrow" }).click();
+  await page.getByRole("button", { name: "Properties", exact: true }).click();
+  const panel = page.getByRole("complementary", { name: "Properties" });
+  await panel.getByRole("textbox", { name: "X1" }).fill("2");
+  await panel.getByRole("textbox", { name: "X1" }).press("Enter");
+  await expect(panel.getByRole("textbox", { name: "X1" })).toHaveValue("2.0000");
+  await page.reload();
+  await expect(bar.getByRole("group", { name: "Zoom" })).toHaveCount(1);
+});
+
+test("flattening puts markups into the drawing and hiding only hides them", async ({ page }, info) => {
+  const path = await openCopy(page, "plain", info.outputPath(".").replace(/\/\.$/, ""));
+  await showList(page);
+  await page.keyboard.press("r");
+  await dragOn(page, [0.3, 0.3], [0.5, 0.5]);
+  await page.getByRole("button", { name: "Hide Markups" }).click();
+  await expectListed(page, 1);
+  await page.getByRole("button", { name: "Hide Markups" }).click();
+  await page.keyboard.press(`${mod}+Shift+m`);
+  await page.getByRole("dialog").getByRole("button", { name: "Flatten" }).click();
+  await expectListed(page, 0);
+  await page.waitForTimeout(500);
+  await page.locator(".viewer").screenshot({ path: info.outputPath("flattened.png") });
+  await page.keyboard.press(`${mod}+s`);
+  await expect(page.locator(".unsaved")).toHaveCount(0);
+  expect((await annotationsOf(path)).dicts).toHaveLength(0);
 });

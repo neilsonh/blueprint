@@ -41,7 +41,7 @@ export type PdfAnnotation = {
 };
 export type DocumentInfo = { pages: PageInfo[]; bookmarks: Bookmark[]; annotations: PdfAnnotation[]; locked: boolean };
 export type Edits = { markups: object[]; removed: number[]; scales: Record<number, SheetScale | null> };
-export type PageOp = { kind: "rotate"; pages: number[]; degrees: number } | { kind: "delete"; pages: number[] };
+export type PageOp = { kind: "rotate"; pages: number[]; degrees: number } | { kind: "delete" | "flatten"; pages: number[] } | { kind: "insert"; after: number; width: number; height: number; count: number };
 
 export const native = isTauri();
 export const mac = /Mac/.test(navigator.userAgent);
@@ -72,6 +72,8 @@ export const backend = {
   save: (id: number, path: string | null, edits: Edits) => call<Handle>("save", { id, path, edits }),
   changePages: (id: number, edits: Edits, op: PageOp) => call<void>("change_pages", { id, edits, op }),
   extract: (id: number, edits: Edits, pages: number[], path: string) => call<void>("extract", { id, edits, pages, path }),
+  create: (path: string, width: number, height: number, count: number) => call<void>("create", { path, width, height, count }),
+  user: () => call<string>("user", {}),
   writeText: (path: string, content: string) => call<void>("write_text", { path, content }),
   requested: () => (native ? call<string[]>("requested", {}) : Promise.resolve(new URLSearchParams(location.search).getAll("open"))),
 };

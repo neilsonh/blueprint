@@ -1,5 +1,5 @@
 use crate::model::{Bookmark, Matrix, PageInfo, Point, Rect};
-use lopdf::{Dictionary, Document, Object, ObjectId, decode_text_string};
+use lopdf::{Dictionary, Document, Object, ObjectId, decode_text_string, dictionary};
 use std::collections::{HashMap, HashSet};
 
 const MAX_DEPTH: usize = 64;
@@ -35,7 +35,7 @@ pub fn text(doc: &Document, dict: &Dictionary, key: &[u8]) -> String {
         .unwrap_or_default()
 }
 
-fn inherited<'a>(doc: &'a Document, page: ObjectId, key: &[u8]) -> Option<&'a Object> {
+pub fn inherited<'a>(doc: &'a Document, page: ObjectId, key: &[u8]) -> Option<&'a Object> {
     let mut dict = doc.get_dictionary(page).ok()?;
     for _ in 0..MAX_DEPTH {
         if let Ok(value) = dict.get_deref(key, doc) {
@@ -152,6 +152,83 @@ fn collect_tree(doc: &Document, node: &Dictionary, key: &[u8], depth: usize, out
             }
         }
     }
+}
+
+struct Labels(Vec<(usize, Dictionary)>);
+
+impl Labels {
+    fn read(doc: &Document) -> Option<Self> {
+        let tree = doc.catalog().ok()?.get_deref(b"PageLabels", doc).ok()?.as_dict().ok()?;
+        let mut entries = Vec::new();
+        collect_tree(doc, tree, b"Nums", 0, &mut entries);
+        let mut ranges: Vec<(usize, Dictionary)> = entries
+            .iter()
+            .filter_map(|(start, style)| {
+                let start = usize::try_from(doc.dereference(start).ok()?.1.as_i64().ok()?).ok()?;
+                Some((start, doc.dereference(style).ok()?.1.as_dict().ok()?.clone()))
+            })
+            .collect();
+        ranges.sort_by_key(|(start, _)| *start);
+        (!ranges.is_empty()).then_some(Self(ranges))
+    }
+
+    fn of(&self, page: usize) -> Dictionary {
+        let Some((start, style)) = self.0.iter().rev().find(|(start, _)| *start <= page) else {
+            return numbered(page);
+        };
+        let mut style = style.clone();
+        if style.has(b"S") {
+            let first = style.get(b"St").ok().and_then(number).unwrap_or(1.0) as i64;
+            style.set("St", first + (page - start) as i64);
+        }
+        style
+    }
+}
+
+fn numbered(page: usize) -> Dictionary {
+    dictionary! { "S" => "D", "St" => page as i64 + 1 }
+}
+
+pub fn relabel(doc: &mut Document, order: &[Option<usize>]) {
+    let Some(labels) = Labels::read(doc) else { return };
+    let nums = order
+        .iter()
+        .enumerate()
+        .flat_map(|(now, was)| [Object::Integer(now as i64), was.map_or_else(|| numbered(now), |page| labels.of(page)).into()])
+        .collect();
+    if let Ok(catalog) = doc.catalog_mut() {
+        catalog.set("PageLabels", dictionary! { "Nums" => Object::Array(nums) });
+    }
+}
+
+pub fn blank(parent: ObjectId, width: f64, height: f64) -> Dictionary {
+    let area = || Object::Array([0.0, 0.0, width, height].map(Object::Real).to_vec());
+    dictionary! { "Type" => "Page", "Parent" => parent, "MediaBox" => area(), "CropBox" => area(), "Rotate" => 0, "Resources" => Dictionary::new() }
+}
+
+pub fn insert_blank(doc: &mut Document, after: u32, width: f64, height: f64, count: u32) -> Result<(), String> {
+    let ids: Vec<ObjectId> = doc.page_iter().collect();
+    let after = (after as usize).min(ids.len());
+    let neighbor = ids[after.max(1) - 1];
+    let parent = doc.get_dictionary(neighbor).and_then(|page| page.get(b"Parent")).and_then(Object::as_reference).map_err(|e| e.to_string())?;
+    let made: Vec<Object> = (0..count).map(|_| doc.add_object(blank(parent, width, height)).into()).collect();
+    let (_, kids) = doc.get_dictionary(parent).and_then(|node| node.get(b"Kids")).and_then(|kids| doc.dereference(kids)).map_err(|e| e.to_string())?;
+    let mut kids = kids.as_array().map_err(|e| e.to_string())?.clone();
+    let beside = kids.iter().position(|kid| kid.as_reference().is_ok_and(|id| id == neighbor)).ok_or("The page list couldn't be read.")?;
+    let at = if after == 0 { beside } else { beside + 1 };
+    kids.splice(at..at, made);
+    doc.get_dictionary_mut(parent).map_err(|e| e.to_string())?.set("Kids", kids);
+    let mut node = Some(parent);
+    for _ in 0..MAX_DEPTH {
+        let Some(id) = node else { break };
+        let total = doc.get_dictionary(id).ok().and_then(|dict| dict.get_deref(b"Count", doc).ok()).and_then(number).unwrap_or(0.0) as i64;
+        let dict = doc.get_dictionary_mut(id).map_err(|e| e.to_string())?;
+        dict.set("Count", total + i64::from(count));
+        node = dict.get(b"Parent").and_then(Object::as_reference).ok();
+    }
+    let order: Vec<Option<usize>> = (0..after).map(Some).chain((0..count).map(|_| None)).chain((after..ids.len()).map(Some)).collect();
+    relabel(doc, &order);
+    Ok(())
 }
 
 struct Destinations {

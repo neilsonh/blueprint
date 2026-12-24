@@ -2,6 +2,7 @@ import type { Rect } from "../engine/geometry";
 import { selectionRects } from "../engine/textSelect";
 import { createMarkup } from "../markup/types";
 import { addMarkups, goToPage } from "./documents";
+import { boundsOfMarkup } from "./tools";
 import { activeDoc, get, set, styleFor, type SearchHit } from "./store";
 
 const MAX_HITS = 5000;
@@ -9,11 +10,13 @@ const CONTEXT = 36;
 const CONTEXT_BEFORE = 16;
 let run = 0;
 
-export type SearchOptions = { wholeWord: boolean; matchCase: boolean; pages: number[] | null };
+type Matching = { wholeWord: boolean; matchCase: boolean };
+export type SearchOptions = Matching & { inPages: boolean; inMarkups: boolean; pages: number[] | null };
 
+const clean = (text: string) => text.replace(/\s+/g, " ");
 const isWord = (c: string | undefined) => c !== undefined && /[\p{L}\p{N}]/u.test(c);
 
-export function findIn(text: string, query: string, { wholeWord, matchCase }: Omit<SearchOptions, "pages">): number[] {
+export function findIn(text: string, query: string, { wholeWord, matchCase }: Matching): number[] {
   const flat = text.replace(/[\r\n]/g, " ");
   const [hay, needle] = matchCase ? [flat, query] : [flat.toLowerCase(), query.toLowerCase()];
   const found: number[] = [];
@@ -34,14 +37,21 @@ export async function search(query: string, options: SearchOptions, progress: (d
   const hits: SearchHit[] = [];
   let shown = performance.now();
   for (const [i, page] of pages.entries()) {
-    const chars = await doc.renderer.chars(page);
+    const chars = options.inPages ? await doc.renderer.chars(page) : null;
     if (mine !== run) return;
+    for (const markup of options.inMarkups ? doc.present.markups : []) {
+      if (markup.page !== page) continue;
+      const text = clean([markup.text, markup.comment, markup.label].filter(Boolean).join(" "));
+      const at = findIn(text, wanted, options)[0];
+      if (at === undefined) continue;
+      const end = at + wanted.length;
+      hits.push({ page, rects: [boundsOfMarkup(markup)], markup: markup.id, before: `${markup.subject}: ${text.slice(Math.max(0, at - CONTEXT_BEFORE), at)}`, match: text.slice(at, end), after: text.slice(end, end + CONTEXT) });
+    }
     if (chars) {
       for (const at of findIn(chars.text, wanted, options)) {
         const end = at + wanted.length;
         const rects: Rect[] = selectionRects(chars, at, end);
         if (!rects.length) continue;
-        const clean = (text: string) => text.replace(/\s+/g, " ");
         hits.push({ page, rects, before: clean(chars.text.slice(Math.max(0, at - CONTEXT_BEFORE), at)), match: clean(chars.text.slice(at, end)), after: clean(chars.text.slice(end, end + CONTEXT)) });
       }
     }
@@ -59,7 +69,7 @@ export function showHit(index: number) {
   if (!hits.length) return;
   const at = ((index % hits.length) + hits.length) % hits.length;
   const hit = hits[at]!;
-  set({ activeHit: at });
+  set({ activeHit: at, ...(hit.markup ? { selection: [hit.markup] } : {}) });
   goToPage(hit.page, { rect: hit.rects[0] });
 }
 
@@ -71,6 +81,6 @@ export function clearSearch() {
 export function highlightHits(indexes: number[]) {
   const s = get();
   const style = { ...styleFor(s, "texthighlight"), color: styleFor(s, "highlight").color };
-  const chosen = indexes.sort((a, b) => a - b).flatMap((i) => s.hits[i] ?? []);
+  const chosen = indexes.sort((a, b) => a - b).flatMap((i) => s.hits[i] ?? []).filter((hit) => !hit.markup);
   addMarkups(chosen.map((hit) => ({ ...createMarkup("texthighlight", hit.page, hit.rects.flatMap((r) => [{ x: r.x, y: r.y }, { x: r.x + r.width, y: r.y + r.height }]), style, s.settings.author), comment: hit.match })));
 }

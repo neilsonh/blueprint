@@ -1,16 +1,16 @@
-import { CaretDown, CaretRight, CheckFat, X } from "@phosphor-icons/react";
+import { CaretDown, CaretRight, Check, X } from "@phosphor-icons/react";
 import { Menubar } from "radix-ui";
-import { Fragment, useEffect, useState } from "react";
+import { useEffect, useState } from "react";
 import { mac, native } from "../bridge";
-import { formatQuantity, quantityOf } from "../markup/measure";
-import { LABELS } from "../markup/types";
-import { command, keysText, MENUS, runCommand, TOOLBAR, type Command, type MenuEntry } from "../state/commands";
+import { amountsOf, formatQuantity, type Quantity } from "../markup/measure";
+import { LABELS, type MarkupKind } from "../markup/types";
+import { command, keysText, MENUS, runCommand, STAMP_ITEMS, TOOLBAR_MENU, TOOLBARS, type Command, type MenuEntry } from "../state/commands";
 import { closeDoc, goToPage, openPath, showDoc } from "../state/documents";
 import { activeDoc, activePage, get, isDirty, scaleOf, selected, set, setSettings, useSlice, useStore } from "../state/store";
 import { setTool } from "../state/tools";
-import { ICONS, ListLines, PageIcon } from "./glyphs";
-import { showMenu } from "./ContextMenu";
-import { StyleControls } from "./StyleControls";
+import { Chevron, ICONS, ListLines, PageIcon } from "./glyphs";
+import { addToChest, commandEntries, setAsDefault, showMenu } from "./ContextMenu";
+import { StyleStrip, useStyleTarget } from "./StyleControls";
 
 export function MenuBar() {
   const recents = useStore((s) => s.settings.recents);
@@ -57,16 +57,17 @@ function MenuEntries({ entries }: { entries: MenuEntry[] }) {
   return entries.map((entry, i) => {
     if (entry === "-") return <Menubar.Separator key={i} className="menu-line" />;
     if (typeof entry === "string") return <MenuCommand key={entry} item={command(entry)} />;
+    const Glyph = entry.icon ? ICONS[entry.icon] : null;
     return (
-      <Menubar.Sub key={entry[0]}>
+      <Menubar.Sub key={entry.label}>
         <Menubar.SubTrigger className="menu-item">
-          <span />
-          {entry[0]}
+          <span>{Glyph && <Glyph size={18} />}</span>
+          {entry.label}
           <CaretRight className="menu-keys" />
         </Menubar.SubTrigger>
         <Menubar.Portal>
           <Menubar.SubContent className="menu">
-            <MenuEntries entries={entry[1]} />
+            <MenuEntries entries={entry.entries} />
           </Menubar.SubContent>
         </Menubar.Portal>
       </Menubar.Sub>
@@ -79,13 +80,15 @@ function MenuCommand({ item }: { item: Command }) {
   const on = item.on?.(get());
   const Glyph = ICONS[item.id];
   return (
-    <Menubar.Item className="menu-item" disabled={!ready} onSelect={() => window.setTimeout(() => runCommand(item.id))}>
-      <span>{on ? <CheckFat weight="fill" size={11} /> : Glyph && <Glyph size={17} />}</span>
+    <Menubar.Item className="menu-item" disabled={!ready} title={item.later ? "Not built yet" : undefined} onSelect={() => window.setTimeout(() => runCommand(item.id))}>
+      <span className={on && Glyph ? "on" : undefined}>{Glyph ? <Glyph size={18} /> : on && <Check weight="bold" size={13} />}</span>
       {item.label}
       {item.keys && <kbd className="menu-keys">{keysText(item.keys)}</kbd>}
     </Menubar.Item>
   );
 }
+
+const tip = (item: Command) => (item.later ? `${item.label} (not built yet)` : item.keys ? `${item.label} (${keysText(item.keys)})` : item.label);
 
 function ToolButton({ id }: { id: string }) {
   const item = command(id);
@@ -93,56 +96,155 @@ function ToolButton({ id }: { id: string }) {
   const on = useStore((s) => item.on?.(s) ?? false);
   const Glyph = ICONS[id]!;
   return (
-    <button
-      className={`tool${item.measure ? " measure" : ""}`}
-      aria-label={item.label}
-      aria-pressed={item.on ? on : undefined}
-      title={item.keys ? `${item.label} (${keysText(item.keys)})` : item.label}
-      disabled={!ready}
-      onClick={() => runCommand(id)}
-      onDoubleClick={() => {
-        const { tool } = get();
-        if (tool.kind === "draw") setTool(tool, true);
-      }}
-    >
-      <Glyph />
-    </button>
+    <>
+      <button
+        className="tool"
+        aria-label={item.label}
+        aria-pressed={item.on ? on : undefined}
+        title={tip(item)}
+        disabled={!ready}
+        onClick={() => runCommand(id)}
+        onDoubleClick={() => {
+          const { tool } = get();
+          if (tool.kind === "draw") setTool(tool, true);
+        }}
+      >
+        <Glyph />
+      </button>
+      {id === "draw.stamp" && (
+        <button
+          className="tool-more"
+          aria-label="Stamps"
+          disabled={!ready}
+          onClick={(event) => {
+            const { left, bottom } = event.currentTarget.getBoundingClientRect();
+            showMenu(left - 24, bottom, commandEntries(STAMP_ITEMS.map((stamp) => stamp.id)));
+          }}
+        >
+          <Chevron size={11} />
+        </button>
+      )}
+    </>
   );
 }
 
+function dragToolbar(event: React.PointerEvent<HTMLElement>, name: string) {
+  if (event.button !== 0 || get().settings.toolbarsLocked) return;
+  const grip = event.currentTarget;
+  grip.setPointerCapture(event.pointerId);
+  const drag = (now: PointerEvent) => {
+    const { toolbars } = get().settings;
+    const from = toolbars.indexOf(name);
+    for (const group of document.querySelectorAll<HTMLElement>(".tool-group")) {
+      const at = toolbars.indexOf(group.dataset.name!);
+      const { left, width } = group.getBoundingClientRect();
+      if ((at < from && now.clientX < left + width / 2) || (at > from && now.clientX > left + width / 2)) {
+        const rest = toolbars.filter((other) => other !== name);
+        rest.splice(at, 0, name);
+        return setSettings({ toolbars: rest });
+      }
+    }
+  };
+  const stop = () => {
+    grip.removeEventListener("pointermove", drag);
+    grip.removeEventListener("lostpointercapture", stop);
+  };
+  grip.addEventListener("pointermove", drag);
+  grip.addEventListener("lostpointercapture", stop);
+}
+
 export function ToolBar() {
+  const s = useSlice((st) => ({ toolbars: st.settings.toolbars, hidden: st.settings.hiddenTools, locked: st.settings.toolbarsLocked }));
   return (
-    <div className="tool-bar" role="toolbar" aria-label="Tools">
-      {TOOLBAR.map((group, i) => (
-        <Fragment key={i}>
-          {i > 0 && <span className="grip" />}
-          {group.map((id) => (id === "|" ? <span key={id} className="divider" /> : <ToolButton key={id} id={id} />))}
-        </Fragment>
-      ))}
+    <div className="tool-bar" role="toolbar" aria-label="Tools" onContextMenu={(event) => showMenu(event.clientX, event.clientY, commandEntries(TOOLBAR_MENU))}>
+      {s.toolbars.map((name) => {
+        const ids = (TOOLBARS[name] ?? []).filter((id) => !s.hidden.includes(id));
+        const shown = ids.filter((id, i) => id !== "|" || (i > 0 && ids[i - 1] !== "|" && i < ids.length - 1));
+        if (!shown.some((id) => id !== "|")) return null;
+        return (
+          <div key={name} className="tool-group" data-name={name} role="group" aria-label={name}>
+            <span className={`grip${s.locked ? " locked" : ""}`} title={name} onPointerDown={(event) => dragToolbar(event, name)} />
+            {shown.map((id, i) => (id === "|" ? <span key={i} className="divider" /> : <ToolButton key={id} id={id} />))}
+          </div>
+        );
+      })}
     </div>
   );
 }
 
+function KindButton({ kind, name }: { kind: MarkupKind; name: string }) {
+  const Glyph = ICONS[`draw.${kind}`] ?? ICONS["draw.highlight"]!;
+  const one = useStore((s) => s.selection.length > 0);
+  return (
+    <button
+      className="boxed choice properties-kind"
+      aria-label={name}
+      title={name}
+      onClick={(event) => {
+        const { left, bottom } = event.currentTarget.getBoundingClientRect();
+        showMenu(left, bottom + 2, [
+          { label: "Set as Default", run: setAsDefault, disabled: !one },
+          { label: "Add to Tool Chest", run: addToChest, disabled: !one },
+          "-",
+          { label: "Properties", run: () => setSettings({ right: "properties" }) },
+        ]);
+      }}
+    >
+      <Glyph size={18} />
+      <Chevron size={13} />
+    </button>
+  );
+}
+
+function Totals() {
+  const totals = useStore((s) => {
+    const doc = activeDoc(s);
+    const sums = new Map<string, number>();
+    for (const markup of selected(s)) {
+      for (const [name, value, unit] of amountsOf(markup, scaleOf(doc, markup.page)?.feetPerPoint ?? null)) sums.set(`${name}|${unit}`, (sums.get(`${name}|${unit}`) ?? 0) + value);
+    }
+    return [...sums].map(([key, value]) => `${key.split("|")[0]} = ${formatQuantity({ value, unit: key.split("|")[1] as Quantity["unit"] })}`).join("\n");
+  });
+  const [picked, setPicked] = useState("");
+  const lines = totals ? totals.split("\n") : [];
+  if (!lines.length) return null;
+  const shown = lines.find((line) => line.startsWith(`${picked} =`)) ?? lines[0]!;
+  return (
+    <>
+      <span>Totals:</span>
+      <button
+        className="boxed choice properties-quantity"
+        aria-label="Totals"
+        onClick={(event) => {
+          const { left, bottom } = event.currentTarget.getBoundingClientRect();
+          showMenu(left, bottom + 2, lines.map((line) => ({ label: line, checked: line === shown, run: () => setPicked(line.split(" =")[0]!) })));
+        }}
+      >
+        {shown}
+        <Chevron size={13} />
+      </button>
+    </>
+  );
+}
+
 export function PropertiesBar() {
+  const { kind } = useStyleTarget();
   const s = useSlice((st) => {
     const doc = activeDoc(st);
     const chosen = selected(st);
-    const tool = st.tool.kind === "draw" ? st.tool : null;
-    const one = chosen.length === 1 ? chosen[0]! : null;
-    const quantity = one && doc ? quantityOf(one, scaleOf(doc, one.page)?.feetPerPoint ?? null) : null;
-    return { name: doc?.name, pages: doc?.pages.length, label: tool ? LABELS[tool.markup] : one ? one.subject : chosen.length ? `${chosen.length} markups` : null, quantity: quantity ? formatQuantity(quantity) : null };
+    return { name: doc?.name, pages: doc?.pages.length, label: chosen.length > 1 ? `${chosen.length} markups` : chosen[0]?.subject };
   });
   return (
     <div className="properties-bar">
-      {s.label ? (
+      {kind ? (
         <>
-          <strong className="properties-kind">{s.label}</strong>
-          <StyleControls compact />
-          {s.quantity && <span className="properties-quantity">{s.quantity}</span>}
+          <KindButton kind={kind} name={s.label ?? LABELS[kind]} />
+          <StyleStrip />
+          <Totals />
         </>
       ) : s.name ? (
         <>
-          <span className="page-badge"><PageIcon size={18} /></span>
+          <span className="boxed page-badge"><PageIcon size={18} /></span>
           <span>
             <strong>Name:</strong> {s.name.replace(/\.pdf$/i, "")}
           </span>
@@ -164,8 +266,8 @@ export function Tabs() {
         {s.docs.map((doc) => (
           <div key={doc.id} className={`tab${doc.id === s.active ? " on" : ""}`} title={doc.path} onAuxClick={(event) => event.button === 1 && closeDoc(doc.id)}>
             <button role="tab" aria-selected={doc.id === s.active} onClick={() => showDoc(doc.id)}>
-              {isDirty(doc) && <i className="unsaved" aria-label="Unsaved changes" />}
               {doc.name.replace(/\.pdf$/i, "")}
+              {isDirty(doc) && <span className="unsaved" aria-label="Unsaved changes">*</span>}
             </button>
             <button className="tab-close" aria-label={`Close ${doc.name}`} onClick={() => closeDoc(doc.id)}>
               <X size={13} />

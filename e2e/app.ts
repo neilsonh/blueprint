@@ -55,7 +55,21 @@ export async function showList(page: Page) {
   if (!(await page.locator(".markups-list").isVisible())) await page.getByRole("button", { name: "Markups List", exact: true }).click();
 }
 
-export const listed = (page: Page) => page.locator(".markups-list .count");
+export const expectListed = (page: Page, total: number) => expect(page.locator(".markups-list")).toHaveAttribute("data-total", String(total));
+
+export async function everyRow(page: Page) {
+  const found = new Set<string>();
+  const scroll = page.locator(".list-scroll");
+  const height = await scroll.evaluate((node) => node.scrollHeight);
+  for (let top = 0; top < height; top += 150) {
+    await scroll.evaluate((node, to) => new Promise((done) => {
+      node.scrollTop = to;
+      requestAnimationFrame(() => requestAnimationFrame(done));
+    }), top);
+    for (const text of await page.locator(".list-row:not(.head)").allInnerTexts()) found.add(text);
+  }
+  return [...found].sort();
+}
 
 export async function pickScale(page: Page, label: string) {
   await page.getByRole("button", { name: "Scale Not Set" }).last().click();

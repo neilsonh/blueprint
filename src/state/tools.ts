@@ -72,7 +72,7 @@ export function adjust(input: Input, anchor?: PagePoint): { point: PagePoint; ki
 
 type Drag =
   | { kind: "move"; from: PagePoint; originals: Markup[]; moved: boolean }
-  | { kind: "handle"; original: Markup; handle: string; moved: boolean }
+  | { kind: "handle"; original: Markup; handle: string; slip: PagePoint; moved: boolean }
   | { kind: "lasso"; from: PagePoint; keep: string[]; moved: boolean }
   | { kind: "text"; from: number; highlight: boolean }
   | { kind: "ink" }
@@ -85,10 +85,10 @@ let lastClick = { at: 0, point: { x: 0, y: 0 } };
 export function setTool(tool: Tool, sticky = false) {
   finishDraft();
   finishEditing();
-  set({ tool, sticky, draft: null, snapped: null, textRects: null, preview: null, ...(tool.kind === "draw" || tool.kind === "calibrate" ? { selection: [] } : {}) });
+  set({ tool, sticky, ...(get().markupsHidden && tool.kind === "draw" ? { notice: "Markups are hidden. Show them from the Markups List to see what you draw." } : {}), draft: null, snapped: null, textRects: null, preview: null, ...(tool.kind === "draw" || tool.kind === "calibrate" ? { selection: [] } : {}) });
 }
 
-const holds = (kind: MarkupKind) => get().sticky || MEASURES.has(kind) || FREEHAND.has(kind);
+const holds = (kind: MarkupKind) => get().sticky || get().reuse || MEASURES.has(kind) || FREEHAND.has(kind);
 
 function remember(markup: Markup, preset?: ChestItem) {
   if (preset) return;
@@ -117,7 +117,7 @@ function commit(kind: MarkupKind, page: number, points: PagePoint[], change: Par
   remember(made, preset);
   const keep = holds(kind);
   const typing = TEXTUAL.has(kind) && kind !== "stamp" && !made.text;
-  set({ draft: null, selection: keep && !typing ? [] : [made.id], editing: typing ? made.id : null, snapped: null, ...(keep ? {} : { tool: { kind: "select" } }) });
+  set({ draft: null, selection: FREEHAND.has(kind) && keep ? [] : [made.id], editing: typing ? made.id : null, snapped: null, ...(keep ? {} : { tool: { kind: "pan" } }) });
 }
 
 const updateDraft = (change: Partial<Draft>) => set((s) => (s.draft ? { draft: { ...s.draft, ...change } } : {}));
@@ -144,7 +144,7 @@ export function cancelStep(): void {
   }
   if (s.textRects) return void set({ textRects: null });
   if (s.selection.length) return void set({ selection: [], preview: null });
-  if (s.tool.kind !== "pan") setTool(s.tool.kind === "select" ? { kind: "pan" } : { kind: "select" });
+  if (s.tool.kind !== "pan") setTool({ kind: "pan" });
 }
 
 const doubled = (point: PagePoint, zoom: number) => {
@@ -159,18 +159,19 @@ const oneSelected = () => {
   return chosen.length === 1 ? chosen[0]! : null;
 };
 
-function handleUnder(input: Input): { markup: Markup; handle: string; cursor: string } | null {
+function handleUnder(input: Input): { markup: Markup; handle: string; cursor: string; slip: PagePoint } | null {
   const markup = oneSelected();
   if (!markup || markup.page !== input.page) return null;
-  let best: { handle: string; cursor: string; away: number } | null = null;
+  let best: { handle: string; cursor: string; away: number; slip: PagePoint } | null = null;
   for (const handle of handlesOf(markup)) {
-    const away = distance(handle.at, input.raw) * input.zoom;
-    if (away <= HANDLE_PX && (!best || away < best.away)) best = { handle: handle.id, cursor: handle.cursor, away };
+    const shown = { x: handle.at.x + (handle.out?.x ?? 0) / input.zoom, y: handle.at.y + (handle.out?.y ?? 0) / input.zoom };
+    const away = distance(shown, input.raw) * input.zoom;
+    if (away <= HANDLE_PX && (!best || away < best.away)) best = { handle: handle.id, cursor: handle.cursor, away, slip: handle.out && handle.id !== "turn:" ? { x: handle.at.x - input.raw.x, y: handle.at.y - input.raw.y } : { x: 0, y: 0 } };
   }
-  return best && { markup, handle: best.handle, cursor: best.cursor };
+  return best && { markup, handle: best.handle, cursor: best.cursor, slip: best.slip };
 }
 
-const markupUnder = (input: Input) => topmost(activeDoc(get())?.present.markups ?? [], input.page, input.raw, fppOf(input.page), REACH_PX / input.zoom);
+const markupUnder = (input: Input) => get().markupsHidden ? null : topmost(activeDoc(get())?.present.markups ?? [], input.page, input.raw, fppOf(input.page), REACH_PX / input.zoom);
 
 const caret = (input: Input) => {
   const chars = surroundings(input.page)?.chars;
@@ -199,7 +200,7 @@ export function press(input: Input): Grip {
   if (tool.kind === "pan" || tool.kind === "select") {
     const handle = handleUnder(input);
     if (handle) {
-      drag = { kind: "handle", original: handle.markup, handle: handle.handle, moved: false };
+      drag = { kind: "handle", original: handle.markup, handle: handle.handle, slip: handle.slip, moved: false };
       return "tool";
     }
     const under = markupUnder(input);
@@ -266,9 +267,9 @@ export function move(input: Input) {
   if (drag.kind === "handle") {
     drag.moved = true;
     const { snap } = get().settings;
-    const found = snap && !input.alt && SNAPS.has(drag.original.kind) ? wantSnaps(input.page)?.find(input.raw, SNAP_PX / input.zoom) : null;
+    const found = snap && !input.alt && drag.handle.startsWith("p:") && SNAPS.has(drag.original.kind) ? wantSnaps(input.page)?.find(input.raw, SNAP_PX / input.zoom) : null;
     set({ snapped: found ? { point: found.point, kind: found.kind } : null });
-    return void set({ preview: [moveHandle(drag.original, drag.handle, found?.point ?? input.raw, input.shift)] });
+    return void set({ preview: [moveHandle(drag.original, drag.handle, found?.point ?? { x: input.raw.x + drag.slip.x, y: input.raw.y + drag.slip.y }, input.shift)] });
   }
   if (drag.kind === "lasso") {
     drag.moved = true;

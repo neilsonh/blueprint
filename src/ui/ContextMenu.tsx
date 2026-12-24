@@ -1,31 +1,35 @@
-import { useEffect, useLayoutEffect, useRef } from "react";
+import { Check } from "@phosphor-icons/react";
+import { useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
 import { create } from "zustand";
 import { canPaste, copy, cut, duplicate, paste } from "../state/clipboard";
-import { putMarkups, record, removeMarkups } from "../state/documents";
+import { putMarkups, removeMarkups } from "../state/documents";
 import { get, selected, setSettings } from "../state/store";
 import { editText, type Input } from "../state/tools";
-import { runCommand } from "../state/commands";
+import { command, reorder, runCommand } from "../state/commands";
 import { textBoxIndex } from "../markup/edit";
 
-export type Entry = { label: string; run: () => void; disabled?: boolean } | "-";
+export type Entry = { label: string; run: () => void; disabled?: boolean; checked?: boolean; icon?: ReactNode; detail?: ReactNode; title?: string } | "-";
 const useMenu = create<{ x: number; y: number; entries: Entry[] }>(() => ({ x: 0, y: 0, entries: [] }));
 const close = () => useMenu.setState({ entries: [] });
 
 export const showMenu = (x: number, y: number, entries: Entry[]) => useMenu.setState({ x, y, entries });
 
-function reorder(front: boolean) {
-  const ids = new Set(get().selection);
-  record((snapshot) => {
-    const moving = snapshot.markups.filter((m) => ids.has(m.id)).map((m) => ({ ...m, native: false }));
-    const rest = snapshot.markups.filter((m) => !ids.has(m.id));
-    return { ...snapshot, markups: front ? [...rest, ...moving] : [...moving, ...rest] };
+export const commandEntries = (ids: string[]): Entry[] =>
+  ids.map((id) => {
+    if (id === "-") return "-";
+    const { label, on, ready, later, run } = command(id);
+    return { label, checked: on?.(get()), disabled: ready && !ready(get()), title: later ? "Not built yet" : undefined, run };
   });
-}
 
 export function addToChest() {
   const { settings } = get();
   const made = selected(get()).map((m) => ({ id: crypto.randomUUID(), kind: m.kind, subject: m.subject, text: m.text, style: m.style, set: "mine" as const }));
   setSettings({ chest: [...settings.chest, ...made], left: "chest" });
+}
+
+export function setAsDefault() {
+  const one = selected(get())[0];
+  if (one) setSettings({ styles: { ...get().settings.styles, [one.kind]: one.style } });
 }
 
 export function openContextMenu(x: number, y: number, input: Input) {
@@ -51,7 +55,7 @@ export function openContextMenu(x: number, y: number, input: Input) {
     { label: "Delete", run: () => removeMarkups(get().selection), disabled: locked },
     "-",
     { label: "Add to Tool Chest", run: addToChest },
-    { label: "Set as Default", run: () => one && setSettings({ styles: { ...get().settings.styles, [one.kind]: one.style } }), disabled: !one },
+    { label: "Set as Default", run: setAsDefault, disabled: !one },
     "-",
     { label: "Bring to Front", run: () => reorder(true) },
     { label: "Send to Back", run: () => reorder(false) },
@@ -110,6 +114,8 @@ export function ContextMenu() {
             key={i}
             role="menuitem"
             className="menu-item"
+            aria-checked={entry.checked}
+            title={entry.title}
             disabled={entry.disabled}
             onPointerEnter={(event) => event.currentTarget.focus()}
             onClick={() => {
@@ -117,7 +123,8 @@ export function ContextMenu() {
               entry.run();
             }}
           >
-            <span />
+            <span>{entry.checked ? <Check size={13} weight="bold" /> : entry.icon}</span>
+            {entry.detail}
             {entry.label}
           </button>
         ),

@@ -1,115 +1,222 @@
-import { CaretDown, CaretUp, Export, X } from "@phosphor-icons/react";
+import { X } from "@phosphor-icons/react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { formatQuantity, quantityOf } from "../markup/measure";
 import { MEASURES, STATUSES, type Markup, type Status } from "../markup/types";
 import { exportList } from "../state/commands";
-import { goToPage, putMarkups } from "../state/documents";
-import { activeDoc, set, setSettings, useSlice, type Doc } from "../state/store";
+import { goToPage, putMarkups, toggleMarkups } from "../state/documents";
+import { activeDoc, get, set, setSettings, useSlice, useStore, type Doc } from "../state/store";
 import { boundsOfMarkup } from "../state/tools";
+import { ListToggle } from "./Bars";
+import { showMenu } from "./ContextMenu";
+import { Chevron, EyeOff, Funnel, ICONS, Lens, Share, Sliders } from "./glyphs";
 import { Resizer } from "./LeftPanels";
 
-type Row = { markup: Markup; page: string; date: string; words: string; measured: string; value: number };
-type Column = { id: string; label: string; width: string; sort: (row: Row) => string | number };
+type Item = { markup: Markup; page: string; date: string; words: string; measured: string; value: number };
+type Row = { subject: string; items: Item[] } | Item;
+type Column = { id: string; label: string; width: number; sort: (item: Item) => string | number };
 
 const COLUMNS: Column[] = [
-  { id: "subject", label: "Subject", width: "minmax(150px, 1.2fr)", sort: (r) => r.markup.subject.toLowerCase() },
-  { id: "page", label: "Page Label", width: "minmax(110px, 1fr)", sort: (r) => r.markup.page },
-  { id: "words", label: "Comments", width: "minmax(180px, 2.4fr)", sort: (r) => r.words.toLowerCase() },
-  { id: "status", label: "Status", width: "112px", sort: (r) => r.markup.status },
-  { id: "author", label: "Author", width: "minmax(90px, .8fr)", sort: (r) => r.markup.author.toLowerCase() },
-  { id: "date", label: "Date", width: "150px", sort: (r) => r.markup.modified },
-  { id: "color", label: "Color", width: "56px", sort: (r) => r.markup.style.color },
-  { id: "measured", label: "Measurement", width: "120px", sort: (r) => r.value },
+  { id: "subject", label: "Subject", width: 230, sort: (r) => r.markup.page },
+  { id: "page", label: "Page Label", width: 170, sort: (r) => r.markup.page },
+  { id: "words", label: "Comments", width: 250, sort: (r) => r.words.toLowerCase() },
+  { id: "author", label: "Author", width: 120, sort: (r) => r.markup.author.toLowerCase() },
+  { id: "date", label: "Date", width: 160, sort: (r) => r.markup.modified },
+  { id: "status", label: "Status", width: 110, sort: (r) => r.markup.status },
+  { id: "color", label: "Color", width: 80, sort: (r) => r.markup.style.color },
+  { id: "label", label: "Label", width: 120, sort: (r) => (r.markup.label ?? "").toLowerCase() },
+  { id: "measured", label: "Measurement", width: 130, sort: (r) => r.value },
 ];
-const TEMPLATE = COLUMNS.map((c) => c.width).join(" ");
+const MIN_WIDTH = 48;
+const ROW = 24;
 
 const DATES = new Intl.DateTimeFormat(undefined, { dateStyle: "short", timeStyle: "short" });
 
-function rowsOf(doc: Doc): Row[] {
+function itemsOf(doc: Doc): Item[] {
   return doc.present.markups.map((markup) => {
     const quantity = MEASURES.has(markup.kind) ? quantityOf(markup, doc.present.scales[markup.page]?.feetPerPoint ?? null) : null;
+    const measured = quantity ? formatQuantity(quantity) : "";
     return {
       markup,
       page: doc.pages[markup.page - 1]?.label ?? String(markup.page),
       date: markup.modified ? DATES.format(new Date(markup.modified)) : "",
-      words: [markup.text, markup.comment].filter(Boolean).join(" ").replace(/\s+/g, " "),
-      measured: quantity ? formatQuantity(quantity) : "",
+      words: [measured, markup.text, markup.comment].filter(Boolean).join(" ").replace(/\s+/g, " "),
+      measured,
       value: quantity?.value ?? 0,
     };
   });
 }
 
+function resize(event: React.PointerEvent<HTMLElement>, id: string, width: number) {
+  event.preventDefault();
+  event.stopPropagation();
+  const grip = event.currentTarget;
+  const from = event.clientX;
+  grip.setPointerCapture(event.pointerId);
+  const drag = (now: PointerEvent) => setSettings({ columnWidths: { ...get().settings.columnWidths, [id]: Math.max(MIN_WIDTH, width + now.clientX - from) } });
+  const stop = () => {
+    grip.removeEventListener("pointermove", drag);
+    grip.removeEventListener("lostpointercapture", stop);
+  };
+  grip.addEventListener("pointermove", drag);
+  grip.addEventListener("lostpointercapture", stop);
+}
+
 export function MarkupsList() {
-  const s = useSlice((st) => ({ open: st.settings.listOpen, height: st.settings.listHeight, doc: activeDoc(st), selection: st.selection }));
-  const [sort, setSort] = useState<{ id: string; down: boolean }>({ id: "page", down: false });
+  const open = useStore((s) => s.settings.listOpen);
+  return open ? <List /> : null;
+}
+
+function List() {
+  const s = useSlice((st) => ({ height: st.settings.listHeight, widths: st.settings.columnWidths, hiddenColumns: st.settings.hiddenColumns, doc: activeDoc(st), selection: st.selection, concealed: st.markupsHidden }));
+  const [sort, setSort] = useState<{ id: string; down: boolean }>({ id: "subject", down: false });
   const [filter, setFilter] = useState("");
+  const [status, setStatus] = useState<Status | null>(null);
+  const [folded, setFolded] = useState<ReadonlySet<string>>(new Set());
   const body = useRef<HTMLDivElement>(null);
-  const doc = s.open ? s.doc : null;
-  const rows = useMemo(() => {
+  const { doc } = s;
+  const columns = COLUMNS.filter((c) => !s.hiddenColumns.includes(c.id)).map((c) => ({ ...c, width: s.widths[c.id] ?? c.width }));
+  const wide = columns.reduce((sum, c) => sum + c.width, 0);
+  const template = columns.map((c) => `${c.width}px`).join(" ");
+  const items = useMemo(() => {
     if (!doc) return [];
     const wanted = filter.trim().toLowerCase();
     const by = COLUMNS.find((c) => c.id === sort.id)!.sort;
-    const found = rowsOf(doc).filter((r) => !wanted || `${r.markup.subject} ${r.page} ${r.words} ${r.markup.author} ${r.markup.status}`.toLowerCase().includes(wanted));
-    return found.sort((a, b) => {
-      const [x, y] = [by(a), by(b)];
-      return (x < y ? -1 : x > y ? 1 : 0) * (sort.down ? -1 : 1);
-    });
-  }, [doc?.present, doc?.pages, filter, sort]);
-  const list = useVirtualizer({ count: rows.length, getScrollElement: () => body.current, estimateSize: () => 25, overscan: 12 });
+    return itemsOf(doc)
+      .filter((r) => (!status || r.markup.status === status) && (!wanted || `${r.markup.subject} ${r.page} ${r.words} ${r.markup.label ?? ""} ${r.markup.author} ${r.markup.status}`.toLowerCase().includes(wanted)))
+      .sort((a, b) => {
+        const [x, y] = [by(a), by(b)];
+        return (x < y ? -1 : x > y ? 1 : 0) * (sort.down && sort.id !== "subject" ? -1 : 1);
+      });
+  }, [doc?.present, doc?.pages, filter, status, sort]);
+  const groups = useMemo(() => {
+    const found = new Map<string, Item[]>();
+    for (const item of items) found.set(item.markup.subject, [...(found.get(item.markup.subject) ?? []), item]);
+    const names = [...found.keys()].sort((a, b) => a.localeCompare(b));
+    if (sort.id === "subject" && sort.down) names.reverse();
+    return names.map((subject) => ({ subject, items: found.get(subject)! }));
+  }, [items, sort]);
+  const rows = useMemo<Row[]>(() => groups.flatMap((group) => [group, ...(folded.has(group.subject) ? [] : group.items)]), [groups, folded]);
+  const list = useVirtualizer({ count: rows.length, getScrollElement: () => body.current, estimateSize: () => ROW, overscan: 12, scrollPaddingStart: ROW });
   const chosen = new Set(s.selection);
   const focus = s.selection.length === 1 ? s.selection[0] : null;
   useEffect(() => {
-    const at = focus ? rows.findIndex((r) => r.markup.id === focus) : -1;
+    const at = focus ? rows.findIndex((r) => "markup" in r && r.markup.id === focus) : -1;
     if (at >= 0) list.scrollToIndex(at, { align: "auto" });
   }, [focus]);
-  if (!s.open) return null;
   const show = (event: React.MouseEvent, markup: Markup) => {
     const adding = event.metaKey || event.ctrlKey;
     goToPage(markup.page, { rect: boundsOfMarkup(markup) });
-    set({ tool: { kind: "select" }, selection: adding ? (chosen.has(markup.id) ? s.selection.filter((id) => id !== markup.id) : [...s.selection, markup.id]) : [markup.id] });
+    set({ tool: { kind: "pan" }, selection: adding ? (chosen.has(markup.id) ? s.selection.filter((id) => id !== markup.id) : [...s.selection, markup.id]) : [markup.id] });
   };
+  const fold = (subject: string) =>
+    setFolded((now) => {
+      const next = new Set(now);
+      if (!next.delete(subject)) next.add(subject);
+      return next;
+    });
+  const below = (event: React.MouseEvent<HTMLElement>) => {
+    const { left, bottom } = event.currentTarget.getBoundingClientRect();
+    return [left, bottom + 2] as const;
+  };
+  const cell = (id: string, item: Item) => {
+    const { markup } = item;
+    if (id === "subject") {
+      const Glyph = ICONS[`draw.${markup.kind}`] ?? ICONS["draw.highlight"]!;
+      return <span key={id} className="list-subject"><Glyph size={16} />{markup.subject}</span>;
+    }
+    if (id === "color") return <span key={id} className="list-color"><i className="swatch" style={{ background: markup.style.color }} /></span>;
+    if (id === "status")
+      return (
+        <span key={id} onClick={(event) => event.stopPropagation()}>
+          <select aria-label="Status" className={markup.status === "None" ? "blank" : undefined} value={markup.status} onChange={(event) => putMarkups([{ ...markup, status: event.target.value as Status }])}>
+            {STATUSES.map((name) => <option key={name}>{name}</option>)}
+          </select>
+        </span>
+      );
+    const text = { page: item.page, words: item.words, author: markup.author, date: item.date, label: markup.label ?? "", measured: item.measured }[id];
+    return <span key={id} title={text}>{text}</span>;
+  };
+  let edge = 0;
   return (
-    <section className="markups-list" style={{ height: s.height }} aria-label="Markups List">
+    <section className="markups-list" style={{ height: s.height }} aria-label="Markups List" data-total={items.length}>
       <Resizer side="top" width={s.height} min={110} max={640} onResize={(listHeight) => setSettings({ listHeight })} />
-      <header className="list-head">
-        <strong>Markups List</strong>
-        <span className="count">{rows.length}</span>
-        <span className="spacer" />
-        <input type="text" placeholder="Filter" aria-label="Filter markups" value={filter} onChange={(event) => setFilter(event.target.value)} onKeyDown={(event) => event.stopPropagation()} />
-        <button className="toggle" aria-label="Export to CSV" title="Export to CSV" disabled={!rows.length} onClick={() => void exportList()}><Export size={16} /></button>
-        <button className="toggle" aria-label="Close Markups List" onClick={() => setSettings({ listOpen: false })}><X size={14} /></button>
-      </header>
-      <div className="list-scroll" ref={body}>
-        <div className="list-row head" style={{ gridTemplateColumns: TEMPLATE }}>
-          {COLUMNS.map((column) => (
-            <button key={column.id} onClick={() => setSort({ id: column.id, down: sort.id === column.id && !sort.down })}>
-              {column.label}
-              {sort.id === column.id && (sort.down ? <CaretDown size={10} /> : <CaretUp size={10} />)}
-            </button>
-          ))}
-        </div>
-        {!rows.length && <p className="empty">{!doc ? "Open a PDF to see its markups." : !doc.info ? "Reading markups…" : filter ? "No markups match that filter." : "No markups yet. Pick a tool from the toolbar and draw on the page."}</p>}
-        <div style={{ height: list.getTotalSize(), position: "relative" }}>
-          {list.getVirtualItems().map((item) => {
-            const { markup, page, date, words, measured } = rows[item.index]!;
-            return (
-              <div key={markup.id} className={`list-row${chosen.has(markup.id) ? " on" : ""}`} style={{ transform: `translateY(${item.start}px)`, gridTemplateColumns: TEMPLATE }} onClick={(event) => show(event, markup)}>
-                <span>{markup.subject}</span>
-                <span>{page}</span>
-                <span title={words}>{words}</span>
-                <span onClick={(event) => event.stopPropagation()}>
-                  <select aria-label="Status" value={markup.status} onChange={(event) => putMarkups([{ ...markup, status: event.target.value as Status }])}>
-                    {STATUSES.map((status) => <option key={status}>{status}</option>)}
-                  </select>
-                </span>
-                <span>{markup.author}</span>
-                <span>{date}</span>
-                <span><i className="swatch" style={{ background: markup.style.color }} /></span>
-                <span>{measured}</span>
-              </div>
-            );
-          })}
+      <nav className="rail" aria-label="List panels">
+        <ListToggle />
+      </nav>
+      <div className="list-main">
+        <header className="list-head">
+          <strong>Markups List</strong>
+          <button className="toggle" aria-label="Hide Markups" title={s.concealed ? "Show Markups" : "Hide Markups"} aria-pressed={s.concealed} onClick={toggleMarkups}><EyeOff size={18} /></button>
+          <span className="search-box">
+            <Lens size={14} />
+            <input placeholder="Search" aria-label="Filter markups" value={filter} onChange={(event) => setFilter(event.target.value)} onKeyDown={(event) => event.stopPropagation()} />
+            {filter && <button aria-label="Clear" onClick={() => setFilter("")}><X size={12} /></button>}
+          </span>
+          <button
+            className="labelled"
+            aria-pressed={!!status}
+            onClick={(event) => showMenu(...below(event), [{ label: "All", checked: !status, run: () => setStatus(null) }, "-", ...STATUSES.map((name) => ({ label: `Status: ${name}`, checked: status === name, run: () => setStatus(name) }))])}
+          >
+            <Funnel size={18} />
+            Filter List
+          </button>
+          <button
+            className="toggle"
+            aria-label="Columns"
+            title="Columns"
+            onClick={(event) =>
+              showMenu(...below(event), COLUMNS.slice(1).map((c) => {
+                const hidden = s.hiddenColumns.includes(c.id);
+                return { label: c.label, checked: !hidden, run: () => setSettings({ hiddenColumns: hidden ? s.hiddenColumns.filter((id) => id !== c.id) : [...s.hiddenColumns, c.id] }) };
+              }))
+            }
+          >
+            <Sliders size={18} />
+          </button>
+          <button className="toggle" aria-label="Export to CSV" title="Export to CSV" disabled={!items.length} onClick={() => void exportList()}><Share size={18} /></button>
+        </header>
+        <div className="list-scroll" ref={body}>
+          <div className="list-grid" style={{ minWidth: wide }}>
+            <div className="list-row head" style={{ gridTemplateColumns: template }}>
+              {columns.map((column) => (
+                <div key={column.id} className={sort.id === column.id ? "sorted" : undefined}>
+                  {column.id === "subject" && (
+                    <button className="fold-all" aria-label="Expand or collapse all" onClick={() => setFolded(folded.size ? new Set() : new Set(groups.map((g) => g.subject)))}>
+                      {folded.size ? "+" : "−"}
+                    </button>
+                  )}
+                  <button className="list-title" onClick={() => setSort({ id: column.id, down: sort.id === column.id && !sort.down })}>
+                    {column.label}
+                    {sort.id === column.id && <i className={sort.down ? undefined : "up"}><Chevron size={11} /></i>}
+                  </button>
+                  <i className="column-grip" onPointerDown={(event) => resize(event, column.id, column.width)} />
+                </div>
+              ))}
+            </div>
+            {columns.map((column) => <i key={column.id} className="list-line" style={{ left: (edge += column.width) - 1 }} />)}
+            <div style={{ height: list.getTotalSize(), position: "relative" }}>
+              {list.getVirtualItems().map((virtual) => {
+                const row = rows[virtual.index]!;
+                const transform = `translateY(${virtual.start}px)`;
+                if (!("markup" in row)) {
+                  const shut = folded.has(row.subject);
+                  return (
+                    <button key={`group-${row.subject}`} className="list-group" aria-expanded={!shut} style={{ transform }} onClick={() => fold(row.subject)}>
+                      <Chevron size={13} />
+                      {row.subject} ({row.items.length})
+                    </button>
+                  );
+                }
+                return (
+                  <div key={row.markup.id} className={`list-row${chosen.has(row.markup.id) ? " on" : ""}`} style={{ transform, gridTemplateColumns: template }} onClick={(event) => show(event, row.markup)}>
+                    {columns.map((column) => cell(column.id, row))}
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+          {!items.length && <p className="empty">{!doc ? "Open a PDF to see its markups." : !doc.info ? "Reading markups…" : filter || status ? "No markups match that filter." : "No markups yet. Pick a tool from the toolbar and draw on the page."}</p>}
         </div>
       </div>
     </section>

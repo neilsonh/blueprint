@@ -176,4 +176,6 @@ pub struct Edits {
 pub enum PageOp {
     Rotate { pages: Vec<u32>, degrees: i64 },
     Delete { pages: Vec<u32> },
+    Flatten { pages: Vec<u32> },
+    Insert { after: u32, width: f64, height: f64, count: u32 },
 }

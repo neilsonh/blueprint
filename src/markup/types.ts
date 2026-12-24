@@ -7,6 +7,7 @@ export type MarkupKind =
 
 export type FontName = "Helvetica" | "Times" | "Courier";
 export type LineStyle = "solid" | "dashed" | "dotted" | "dashdot";
+export type Ending = "none" | "arrow" | "open" | "dot";
 export type Align = "left" | "center" | "right";
 
 export type MarkupStyle = {
@@ -22,6 +23,11 @@ export type MarkupStyle = {
   bold: boolean;
   italic: boolean;
   align: Align;
+  start?: Ending;
+  end?: Ending;
+  highlight?: boolean;
+  caption?: boolean;
+  segments?: boolean;
 };
 
 export const STATUSES = ["None", "Accepted", "Rejected", "Cancelled", "Completed"] as const;
@@ -35,6 +41,7 @@ export type Markup = {
   breaks: number[];
   text: string;
   subject: string;
+  label?: string;
   comment: string;
   status: Status;
   author: string;
@@ -85,6 +92,9 @@ export const CLOSED = set("polygon", "area", "perimeter", "volume");
 export const FREEHAND = set("pen", "highlight");
 export const TEXTUAL = set("text", "callout", "cloudplus", "stamp", "dimension");
 export const FILLABLE = set("rectangle", "ellipse", "cloud", "cloudplus", "text", "callout", "polygon", "area", "volume", "stamp");
+export const ENDED = set("line", "arrow", "polyline");
+export const SEGMENTED = set("polylength", "area", "perimeter", "volume");
+export const TURNS = set("polyline", "polygon", "polylength", "area", "perimeter", "volume", "pen", "highlight");
 export const SNAPS = set("line", "arrow", "arc", "polyline", "dimension", "rectangle", "ellipse", "polygon", ...MEASURES);
 
 export const RED = "#ff0000";
@@ -107,10 +117,10 @@ const overrides: Partial<Record<MarkupKind, Partial<MarkupStyle>>> = {
   highlight: { color: "#ffff00", lineWidth: 12 },
   texthighlight: { color: "#ffff00", lineWidth: 0 },
   pen: { lineWidth: 2 },
+  arrow: { end: "arrow" },
   cloud: { lineWidth: 2 },
   cloudplus: { lineWidth: 2 },
   stamp: { lineWidth: 2, fontSize: 24, bold: true, align: "center" },
-  area: { fill: RED, fillOpacity: 0.25 },
   volume: { fill: "#0070c0", fillOpacity: 0.25, color: "#0070c0", textColor: "#0070c0" },
   count: { color: "#00a651", textColor: "#00a651" },
 };

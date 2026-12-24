@@ -23,6 +23,7 @@ async function inspect(id: number) {
   info.pages.forEach((page, i) => page.scale && (scales[i + 1] = page.scale));
   const loaded: Snapshot = { markups, scales };
   changeDoc(id, { info, bookmarks: info.bookmarks, present: loaded, saved: loaded, past: [], future: [] });
+  if (get().markupsHidden) hideNatives(get().docs.find((d) => d.id === id)!);
 }
 
 export async function openPath(path: string) {
@@ -126,6 +127,7 @@ export function finishEditing() {
 }
 
 const hiddenOn = (doc: Doc, snapshot: Snapshot, page: number) => {
+  if (get().markupsHidden) return sourcesOn(doc, page);
   const untouched = new Set(snapshot.markups.filter((m) => m.native && m.page === page).map((m) => m.source));
   return sourcesOn(doc, page).filter((object) => !untouched.has(object));
 };
@@ -155,6 +157,16 @@ function showNatives(before: Doc, next: Snapshot) {
   for (const [source, page] of was) if (!now.has(source)) pages.add(page);
   for (const [source, page] of now) if (!was.has(source)) pages.add(page);
   for (const page of pages) void before.renderer.hide(page, hiddenOn(before, next, page));
+}
+
+function hideNatives(doc: Doc) {
+  for (const page of new Set(doc.present.markups.filter((m) => m.native).map((m) => m.page))) void doc.renderer.hide(page, hiddenOn(doc, doc.present, page));
+}
+
+export function toggleMarkups() {
+  finishEditing();
+  set((s) => ({ markupsHidden: !s.markupsHidden, selection: [] }));
+  get().docs.forEach(hideNatives);
 }
 
 export function record(change: (snapshot: Snapshot) => Snapshot) {
@@ -250,13 +262,14 @@ export async function changePages(op: PageOp) {
   finishEditing();
   const doc = activeDoc(get());
   if (!doc?.info) return;
-  set({ busy: op.kind === "rotate" ? "Rotating…" : "Deleting…", notice: null });
+  set({ busy: { rotate: "Rotating…", delete: "Deleting…", flatten: "Flattening…", insert: "Inserting…" }[op.kind], notice: null });
   try {
     await backend.changePages(doc.id, editsOf(doc), op);
     const renderer = new PageRenderer();
     const pages = await renderer.open(await backend.bytes(doc.id));
     const deleted = op.kind === "delete" ? op.pages : [];
-    const follow = (page: number) => Math.min(pages.length, Math.max(1, page - deleted.filter((p) => p < page).length));
+    const added = (page: number) => (op.kind === "insert" && page > op.after ? op.count : 0);
+    const follow = (page: number) => Math.min(pages.length, Math.max(1, page + added(page) - deleted.filter((p) => p < page).length));
     set((s) => ({
       docs: s.docs.map((d) => (d.id === doc.id ? { ...d, pages, renderer, info: null, present: BLANK, saved: BLANK, past: [], future: [], altered: true, page: follow(d.page), revision: d.revision + 1 } : d)),
       panes: s.panes.map((pane) => (pane.docId === doc.id ? { ...pane, page: follow(pane.page), back: [], forward: [] } : pane)),
@@ -267,6 +280,17 @@ export async function changePages(op: PageOp) {
     }));
     doc.renderer.stop();
     await inspect(doc.id);
+  } catch (error) {
+    fail(error);
+  }
+}
+
+export async function createPdf(width: number, height: number, count: number) {
+  const path = await chooseTarget("Untitled.pdf");
+  if (!path) return;
+  try {
+    await backend.create(path, width, height, count);
+    await openPath(path);
   } catch (error) {
     fail(error);
   }

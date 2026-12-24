@@ -29,6 +29,8 @@ fn answer(session: &Session, call: &Call) -> Result<Value, String> {
         "save" => value(session.save(id()?, arg::<Option<String>>(a, "path")?.as_deref(), &arg(a, "edits")?)?),
         "change_pages" => value(session.change_pages(id()?, &arg(a, "edits")?, &arg(a, "op")?)?),
         "extract" => value(session.extract(id()?, &arg(a, "edits")?, &arg::<Vec<u32>>(a, "pages")?, &arg::<String>(a, "path")?)?),
+        "create" => value(session.create(&arg::<String>(a, "path")?, arg(a, "width")?, arg(a, "height")?, arg(a, "count")?)?),
+        "user" => value(session.user()),
         "write_text" => value(session.write_text(&arg::<String>(a, "path")?, &arg::<String>(a, "content")?)?),
         other => Err(format!("Unknown command {other}")),
     }

@@ -1,7 +1,7 @@
 use crate::annotate::apply_edits;
 use crate::model::{DocumentInfo, Edits, Handle, PageOp};
-use crate::{pages, read};
-use lopdf::Document;
+use crate::{flatten, pages, read};
+use lopdf::{Document, Object, dictionary};
 use std::collections::HashMap;
 use std::fs;
 use std::io::Write;
@@ -159,8 +159,12 @@ impl Session {
                 if chosen.len() >= document.page_iter().count() {
                     return Err("A PDF needs at least one page.".into());
                 }
+                let order: Vec<Option<usize>> = (0..document.page_iter().count()).filter(|page| !chosen.contains(&(*page as u32 + 1))).map(Some).collect();
+                pages::relabel(&mut document, &order);
                 document.delete_pages(chosen);
             }
+            PageOp::Flatten { pages: chosen } => flatten::flatten(&mut document, chosen)?,
+            PageOp::Insert { after, width, height, count } => pages::insert_blank(&mut document, *after, *width, *height, *count)?,
         }
         let changed = Opened {
             disk_time: Mutex::new(*opened.disk_time.lock().unwrap()),
@@ -176,14 +180,30 @@ impl Session {
         let opened = self.get(id)?;
         let mut document = parse(&opened.edited(edits)?)?;
         let others: Vec<u32> = document.get_pages().keys().copied().filter(|page| !chosen.contains(page)).collect();
+        let order: Vec<Option<usize>> = (0..document.page_iter().count()).filter(|page| chosen.contains(&(*page as u32 + 1))).map(Some).collect();
+        pages::relabel(&mut document, &order);
         document.delete_pages(&others);
         if let Ok(catalog) = document.catalog_mut() {
-            for key in [b"Outlines".as_slice(), b"PageLabels", b"Names", b"Dests", b"OpenAction", b"StructTreeRoot"] {
+            for key in [b"Outlines".as_slice(), b"Names", b"Dests", b"OpenAction", b"StructTreeRoot"] {
                 catalog.remove(key);
             }
         }
         document.prune_objects();
         write_safely(Path::new(path), &saved(&mut document)?)
+    }
+
+    pub fn create(&self, path: &str, width: f64, height: f64, count: u32) -> Outcome<()> {
+        let mut document = Document::with_version("1.7");
+        let root = document.new_object_id();
+        let kids: Vec<Object> = (0..count.max(1)).map(|_| document.add_object(pages::blank(root, width, height)).into()).collect();
+        document.objects.insert(root, dictionary! { "Type" => "Pages", "Count" => kids.len() as i64, "Kids" => kids }.into());
+        let catalog = document.add_object(dictionary! { "Type" => "Catalog", "Pages" => root });
+        document.trailer.set("Root", catalog);
+        write_safely(Path::new(path), &saved(&mut document)?)
+    }
+
+    pub fn user(&self) -> String {
+        std::env::var("USERNAME").or_else(|_| std::env::var("USER")).unwrap_or_default()
     }
 
     pub fn write_text(&self, path: &str, content: &str) -> Outcome<()> {

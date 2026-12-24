@@ -7,6 +7,7 @@ import { writeCamera, readCamera } from "../state/cameras";
 import { focusPane, goToPage } from "../state/documents";
 import { get, paneDoc, set, useSlice, useStore, type Focus } from "../state/store";
 import { clickAt, cursorFor, hover as hoverTool, learnPage, move, press, release, selectUnder, type Input } from "../state/tools";
+import { Readings } from "./Readings";
 import { InlineEditor } from "./InlineEditor";
 import { drawScene } from "./scene";
 import { openContextMenu } from "./ContextMenu";
@@ -17,8 +18,8 @@ const SHARP_MAX_PIXELS = 20_000_000;
 const SETTLE_MS = 40;
 const ZOOM_STEP = 1.25;
 const CLICK_SLOP_PX = 4;
-const FOCUS_MAX_ZOOM = 4;
-const FIT_MARGIN = 6;
+const LEGIBLE_PX = 16;
+const FIT_MARGIN = 2;
 
 type Sharp = { camera: Camera; mx: number; my: number; width: number; height: number };
 
@@ -28,7 +29,7 @@ const fitWidth = (page: { width: number; height: number }, view: { width: number
 };
 
 export function Viewer({ pane }: { pane: number }) {
-  const s = useSlice((st) => ({ docId: st.panes[pane]?.docId ?? null, page: st.panes[pane]?.page ?? 1, revision: paneDoc(st, pane)?.revision ?? 0, tool: st.tool.kind, dimmed: st.settings.dimmed, focused: st.focused === pane && st.split !== "none" }));
+  const s = useSlice((st) => ({ docId: st.panes[pane]?.docId ?? null, page: st.panes[pane]?.page ?? 1, revision: paneDoc(st, pane)?.revision ?? 0, tool: st.tool.kind, dimmed: st.settings.dimmed, focused: st.focused === pane }));
   const containerRef = useRef<HTMLDivElement>(null);
   const baseRef = useRef<HTMLCanvasElement>(null);
   const sharpRef = useRef<HTMLCanvasElement>(null);
@@ -170,7 +171,7 @@ export function Viewer({ pane }: { pane: number }) {
 
     const update = (next: Camera, manual = true) => {
       camera = next;
-      writeCamera(pane, camera);
+      writeCamera(pane, camera, view);
       placeBase();
       placeSharp();
       placeOverlay();
@@ -180,10 +181,11 @@ export function Viewer({ pane }: { pane: number }) {
 
     const fitted = () => (get().fit === "width" ? fitWidth(size, view) : fit(size, view, FIT_MARGIN));
 
-    const cameraFor = ({ rect, camera: exact }: Focus): Camera => {
+    const cameraFor = ({ rect, camera: exact }: Focus, resting: Camera): Camera => {
       if (exact || !rect) return exact ?? fitted();
-      const margin = 2.6;
-      const zoom = Math.max(fit(size, view, FIT_MARGIN).zoom, Math.min(view.width / (rect.width * margin || 1), view.height / (rect.height * margin || 1), FOCUS_MAX_ZOOM));
+      const zoom = Math.min(Math.max(resting.zoom, LEGIBLE_PX / Math.max(rect.height, rect.width / 6, 1)), view.width / (rect.width * 1.2 || 1), view.height / (rect.height * 1.2 || 1));
+      const [a, b] = [toScreen(resting, rect), toScreen(resting, { x: rect.x + rect.width, y: rect.y + rect.height })];
+      if (zoom === resting.zoom && a.x >= 0 && a.y >= 0 && b.x <= view.width && b.y <= view.height) return resting;
       return { zoom, x: view.width / 2 - (rect.x + rect.width / 2) * zoom, y: view.height / 2 - (rect.y + rect.height / 2) * zoom };
     };
 
@@ -202,7 +204,9 @@ export function Viewer({ pane }: { pane: number }) {
     sizeCanvases();
     const kept = readCamera(pane);
     const wanted = get().focus[pane];
-    update(wanted ? cameraFor(wanted) : get().fit || !kept ? fitted() : kept, !!wanted?.rect);
+    const resting = get().fit || !kept ? fitted() : kept;
+    const start = wanted ? cameraFor(wanted, resting) : resting;
+    update(start, !!wanted?.rect && start !== resting);
     drawOverlay();
 
     const observer = new ResizeObserver(() => {
@@ -238,7 +242,8 @@ export function Viewer({ pane }: { pane: number }) {
       const focus = now.focus[pane];
       if (focus && focus.key !== seenFocus) {
         seenFocus = focus.key;
-        update(cameraFor(focus), !!focus.rect);
+        const next = cameraFor(focus, camera);
+        if (next !== camera) update(next, !!focus.rect);
       }
       const request = now.zoomRequest;
       if (request && request.pane === pane && request.key !== seenZoom) {
@@ -278,7 +283,7 @@ export function Viewer({ pane }: { pane: number }) {
     let held = false;
 
     const onDown = (event: PointerEvent) => {
-      if (event.target instanceof Element && event.target.closest(".inline-editor")) return;
+      if (event.target instanceof Element && event.target.closest(".inline-editor, .readings")) return;
       focusPane(pane);
       if (event.button !== 0 && event.button !== 1) return;
       if (event.button === 1) event.preventDefault();
@@ -403,6 +408,7 @@ export function Viewer({ pane }: { pane: number }) {
         <InlineEditor pane={pane} page={s.page} />
       </div>
       <div className="zoom-band" />
+      {s.focused && <Readings />}
       {failed && (
         <div className="viewer-failed">
           This page couldn't be drawn.

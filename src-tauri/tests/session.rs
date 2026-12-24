@@ -20,7 +20,7 @@ fn drawing(folder: &Path, rotation: i64, modern: bool) -> PathBuf {
         })
         .collect();
     doc.objects.insert(root, dictionary! { "Type" => "Pages", "Count" => 3, "Kids" => kids }.into());
-    let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => root });
+    let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => root, "PageLabels" => labels() });
     doc.trailer.set("Root", catalog);
     let path = folder.join("drawing.pdf");
     if modern {
@@ -31,6 +31,22 @@ fn drawing(folder: &Path, rotation: i64, modern: bool) -> PathBuf {
         doc.save(&path).unwrap();
     }
     path
+}
+
+fn labels() -> lopdf::Dictionary {
+    let named = |name: &str| dictionary! { "P" => Object::string_literal(name) };
+    dictionary! { "Nums" => vec![0.into(), named("A-101").into(), 1.into(), named("A-102").into(), 2.into(), named("A-103").into()] }
+}
+
+fn labels_in(bytes: &[u8]) -> Vec<String> {
+    let doc = Document::load_mem(bytes).unwrap();
+    let nums = doc.catalog().unwrap().get(b"PageLabels").unwrap().as_dict().unwrap().get(b"Nums").unwrap().as_array().unwrap().clone();
+    nums.chunks(2)
+        .map(|pair| {
+            let style = pair[1].as_dict().unwrap();
+            style.get(b"P").map_or_else(|_| style.get(b"St").unwrap().as_i64().unwrap().to_string(), |name| String::from_utf8_lossy(name.as_str().unwrap()).into_owned())
+        })
+        .collect()
 }
 
 fn edits(value: Value) -> Edits {
@@ -152,4 +168,44 @@ fn a_file_that_is_not_a_pdf_is_an_error_not_a_crash() {
     assert!(session.inspect(id).is_err());
     assert!(session.save(id, None, &edits(json!({ "markups": [rectangle(1, 1.0)] }))).is_err());
     assert_eq!(fs::read(&path).unwrap(), b"hello");
+}
+
+#[test]
+fn sheet_names_stay_with_their_sheets() {
+    let (folder, path) = setup(0, false);
+    let (session, id) = open(&path);
+    session.change_pages(id, &Edits::default(), &PageOp::Insert { after: 1, width: 300.0, height: 200.0, count: 1 }).unwrap();
+    let info = session.inspect(id).unwrap();
+    assert_eq!(info.pages.iter().map(|page| page.width).collect::<Vec<_>>(), [600.0, 300.0, 600.0, 600.0]);
+    assert_eq!(labels_in(&session.bytes(id).unwrap()), ["A-101", "2", "A-102", "A-103"]);
+    session.change_pages(id, &Edits::default(), &PageOp::Delete { pages: vec![1, 2] }).unwrap();
+    assert_eq!(labels_in(&session.bytes(id).unwrap()), ["A-102", "A-103"]);
+    let piece = folder.path().join("piece.pdf");
+    session.extract(id, &Edits::default(), &[2], piece.to_str().unwrap()).unwrap();
+    assert_eq!(labels_in(&fs::read(piece).unwrap()), ["A-103"]);
+}
+
+#[test]
+fn flattening_moves_markups_into_the_page() {
+    for rotation in [0, 90] {
+        let (_folder, path) = setup(rotation, true);
+        let (session, id) = open(&path);
+        let marked = edits(json!({ "markups": [rectangle(1, 60.0), rectangle(2, 60.0)] }));
+        session.change_pages(id, &marked, &PageOp::Flatten { pages: vec![1] }).unwrap();
+        assert_eq!(session.inspect(id).unwrap().annotations.iter().map(|note| note.page).collect::<Vec<_>>(), [2]);
+        let doc = Document::load_mem(&session.bytes(id).unwrap()).unwrap();
+        let page = doc.get_pages()[&1];
+        let content = String::from_utf8(doc.get_page_content(page)).unwrap();
+        assert!(content.contains("10 10 100 100 re S") && content.contains("q 1.000000 0 0 1.000000 0.0000 0.0000 cm /BPFlat"), "{content}");
+    }
+}
+
+#[test]
+fn a_new_pdf_has_the_size_and_pages_asked_for() {
+    let folder = tempdir().unwrap();
+    let path = folder.path().join("new.pdf");
+    Session::default().create(path.to_str().unwrap(), 3024.0, 2160.0, 2).unwrap();
+    let (session, id) = open(&path);
+    let info = session.inspect(id).unwrap();
+    assert_eq!((info.pages.len(), info.pages[0].width, info.pages[1].height), (2, 3024.0, 2160.0));
 }

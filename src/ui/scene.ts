@@ -14,6 +14,11 @@ const HIT_ACTIVE = "#ff8c00aa";
 const SELECTED_TEXT = "#0a84d84d";
 const LASSO = { inside: ["#0a84d8", "#0a84d822"], touching: ["#2ea043", "#2ea04322"] } as const;
 const HANDLE = 7;
+const OUTLINE = "#4aa3dc";
+const GRIP = "#1b6fae";
+const VERTEX = "#c7a531";
+const INK = "#26343f";
+const PAD = 9;
 
 type Scene = { doc: Doc; page: number; pane: number; zoom: number; visible: Rect; hover: Input | null; toScreen: (p: PagePoint) => PagePoint; dpr: number };
 
@@ -55,7 +60,7 @@ export function drawScene(ctx: CanvasRenderingContext2D, { doc, page, pane, zoom
   }
 
   const outlined: Markup[] = [];
-  for (const markup of doc.present.markups) {
+  for (const markup of s.markupsHidden ? [] : doc.present.markups) {
     if (markup.page !== page) continue;
     const moved = previews?.get(markup.id);
     if (moved) paintMarkup(ctx, moved, feet, zoom, visible);
@@ -92,16 +97,23 @@ export function drawScene(ctx: CanvasRenderingContext2D, { doc, page, pane, zoom
   for (const markup of outlined) {
     const { bounds } = graphicsOf(markup, feet);
     const a = toScreen(bounds);
-    ctx.setLineDash([4, 3]);
-    ctx.strokeRect(Math.round(a.x) - 3.5, Math.round(a.y) - 3.5, bounds.width * zoom + 7, bounds.height * zoom + 7);
+    ctx.strokeStyle = OUTLINE;
+    ctx.setLineDash([3, 2]);
+    ctx.strokeRect(Math.round(a.x - PAD) + 0.5, Math.round(a.y - PAD) + 0.5, Math.round(bounds.width * zoom + PAD * 2), Math.round(bounds.height * zoom + PAD * 2));
     ctx.setLineDash([]);
-    if (!only || s.editing) continue;
+    if (!only || s.editing || (s.tool.kind !== "pan" && s.tool.kind !== "select")) continue;
     for (const handle of handlesOf(markup)) {
-      const at = toScreen(handle.at);
-      const special = handle.id === "offset";
-      ctx.fillStyle = special ? "#ffd400" : "#ffffff";
-      ctx.fillRect(at.x - HANDLE / 2, at.y - HANDLE / 2, HANDLE, HANDLE);
-      ctx.strokeRect(at.x - HANDLE / 2, at.y - HANDLE / 2, HANDLE, HANDLE);
+      const spot = toScreen(handle.at);
+      const at = { x: spot.x + (handle.out?.x ?? 0), y: spot.y + (handle.out?.y ?? 0) };
+      const turns = handle.id === "turn:";
+      const round = turns || handle.id === "offset" || handle.id.startsWith("p:");
+      ctx.fillStyle = round && !turns ? VERTEX : GRIP;
+      ctx.strokeStyle = INK;
+      ctx.beginPath();
+      if (round) ctx.arc(at.x, at.y, HANDLE / 2, 0, Math.PI * 2);
+      else ctx.rect(at.x - HANDLE / 2, at.y - HANDLE / 2, HANDLE, HANDLE);
+      ctx.fill();
+      ctx.stroke();
     }
   }
   if (!own) return;

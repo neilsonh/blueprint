@@ -3,7 +3,7 @@ import { rectOf, type PagePoint, type Rect } from "../engine/geometry";
 import type { SheetScale } from "../engine/scale";
 import { edgeToward, graphicsOf } from "./graphics";
 import { measureText } from "./measure";
-import { BOXES, createMarkup, defaultStyle, MEASURES, NEEDS_SCALE, type Align, type Markup, type MarkupKind, type MarkupStyle } from "./types";
+import { BOXES, createMarkup, defaultStyle, ENDED, MEASURES, NEEDS_SCALE, type Align, type Ending, type Markup, type MarkupKind, type MarkupStyle } from "./types";
 
 const ALIGNS: Align[] = ["left", "center", "right"];
 
@@ -35,7 +35,8 @@ function restored(note: PdfAnnotation, page: PageInfo): Markup | null {
     const moved = from && from.some((value, i) => Math.abs(value - page.matrix[i]!) > 0.001);
     const back = moved ? invert(page.matrix) : null;
     const points = moved && back ? saved.points.map((p) => apply(back, apply(from, p))) : saved.points;
-    return { ...saved, points, page: note.page, source: note.object, native: true };
+    const style = saved.kind === "arrow" && !saved.style.end ? { ...saved.style, end: "arrow" as const } : saved.style;
+    return { ...saved, style, points, page: note.page, source: note.object, native: true };
   } catch {
     return null;
   }
@@ -52,7 +53,7 @@ function lookOf(appearance: string): { fontSize?: number; textColor?: string } {
 
 const corners = (box: Rect): PagePoint[] => [{ x: box.x, y: box.y }, { x: box.x + box.width, y: box.y + box.height }];
 
-function shapeOf(note: PdfAnnotation): { kind: MarkupKind; points: PagePoint[]; breaks?: number[] } | null {
+function shapeOf(note: PdfAnnotation): { kind: MarkupKind; points: PagePoint[]; breaks?: number[]; look?: Partial<MarkupStyle> } | null {
   const [left, , , ] = note.inset ?? [0, 0, 0, 0];
   const pad = note.inset ? Math.min(left, note.rect.width / 3, note.rect.height / 3) : note.width / 2;
   const box = { x: note.rect.x + pad, y: note.rect.y + pad, width: Math.max(1, note.rect.width - pad * 2), height: Math.max(1, note.rect.height - pad * 2) };
@@ -71,7 +72,7 @@ function shapeOf(note: PdfAnnotation): { kind: MarkupKind; points: PagePoint[]; 
       if (note.points.length !== 2) return null;
       const [a, b] = note.points as [PagePoint, PagePoint];
       if (note.intent === "LineDimension") return { kind: "length", points: [a, b] };
-      if (note.arrowEnd) return { kind: "arrow", points: [a, b] };
+      if (note.arrowEnd) return { kind: "arrow", points: [a, b], look: note.arrowStart ? { start: "arrow" } : {} };
       return note.arrowStart ? { kind: "arrow", points: [b, a] } : { kind: "line", points: [a, b] };
     }
     case "Square":
@@ -114,6 +115,7 @@ export function fromPdf(note: PdfAnnotation, page: PageInfo): Markup | null {
     lineStyle: note.dashed ? "dashed" : "solid",
     align: ALIGNS[note.align] ?? "left",
     ...(textual ? lookOf(note.appearance) : {}),
+    ...shape.look,
   };
   const created = fromPdfDate(note.created) || fromPdfDate(note.modified);
   return {
@@ -167,6 +169,8 @@ const INTENTS: Partial<Record<MarkupKind, string>> = {
   arrow: "LineArrow",
 };
 
+const ENDINGS: Record<Ending, string> = { none: "None", arrow: "ClosedArrow", open: "OpenArrow", dot: "Circle" };
+
 const ascii = (json: string) => json.replace(/[\u007f-\uffff]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
 
 export function toPdf(markup: Markup, scale: SheetScale | null): object {
@@ -191,7 +195,7 @@ export function toPdf(markup: Markup, scale: SheetScale | null): object {
     quads: kind === "texthighlight" ? points.flatMap((p, i) => (i % 2 ? [rectOf(points[i - 1]!, p)] : [])) : [],
     callout: kind === "callout" ? [points[0]!, edgeToward(box!, points[0]!)] : [],
     inner: box,
-    lineEndings: kind === "arrow" || kind === "radius" ? ["None", "ClosedArrow"] : kind === "length" || kind === "dimension" || kind === "diameter" ? ["ClosedArrow", "ClosedArrow"] : null,
+    lineEndings: ENDED.has(kind) ? [ENDINGS[style.start ?? "none"], ENDINGS[style.end ?? "none"]] : kind === "radius" ? ["None", "ClosedArrow"] : kind === "length" || kind === "dimension" || kind === "diameter" ? ["ClosedArrow", "ClosedArrow"] : null,
     cloud: kind === "cloud" || kind === "cloudplus",
     color: style.color,
     fill: textual && !style.fill ? null : style.fill,

@@ -1,15 +1,18 @@
-import { TextAlignCenter, TextAlignLeft, TextAlignRight, TextB, TextItalic } from "@phosphor-icons/react";
+import { CaretDown, CaretUp } from "@phosphor-icons/react";
 import { Popover } from "radix-ui";
 import { useRef, useState } from "react";
 import { fitToText } from "../markup/edit";
-import { FILLABLE, MEASURES, TEXTUAL, type Align, type FontName, type LineStyle, type MarkupKind, type MarkupStyle } from "../markup/types";
+import { ENDED, FILLABLE, MEASURES, SEGMENTED, TEXTUAL, type Align, type Ending, type FontName, type LineStyle, type MarkupKind, type MarkupStyle } from "../markup/types";
 import { putMarkups } from "../state/documents";
 import { get, selected, set, setSettings, styleFor, useSlice } from "../state/store";
+import { showMenu } from "./ContextMenu";
+import { Chevron, ICONS } from "./glyphs";
 
 const COLORS = [
   "#ff0000", "#ff7f00", "#ffc000", "#ffff00", "#92d050", "#00a651", "#00b0f0", "#0070c0", "#002060", "#7030a0",
   "#ff66cc", "#c00000", "#996633", "#808000", "#008080", "#ffffff", "#d9d9d9", "#a6a6a6", "#595959", "#000000",
 ];
+const FONT_SIZES = [6, 8, 9, 10, 12, 14, 18, 24, 36, 48, 72];
 
 export function useStyleTarget() {
   return useSlice((s) => {
@@ -47,7 +50,7 @@ export function ColorButton({ label, value, none, onPick }: { label: string; val
         pending.current = null;
       }}
     >
-      <Popover.Trigger className="swatch-button" aria-label={label} title={label}>
+      <Popover.Trigger className="boxed swatch-button" aria-label={label} title={label}>
         <span className={value ? "swatch" : "swatch empty"} style={value ? { background: value } : undefined} />
       </Popover.Trigger>
       <Popover.Portal>
@@ -72,20 +75,29 @@ export function ColorButton({ label, value, none, onPick }: { label: string; val
   );
 }
 
-export function NumberField({ label, value, min, max, step, suffix, onChange }: { label: string; value: number; min: number; max: number; step: number; suffix?: string; onChange: (value: number) => void }) {
+type NumberProps = { label: string; value: number; min: number; max: number; step: number; digits?: number; suffix?: string; plain?: boolean; onChange: (value: number) => void };
+
+export function NumberField({ label, value, min, max, step, digits = 0, suffix = "", plain = false, onChange }: NumberProps) {
   const [text, setText] = useState<string | null>(null);
+  const put = (next: number) => onChange(Math.min(max, Math.max(min, Math.round(next * 10000) / 10000)));
   const commit = () => {
-    const next = Number(text);
-    if (text !== null && text.trim() && Number.isFinite(next)) onChange(Math.min(max, Math.max(min, next)));
+    const next = Number(text?.replace(suffix, ""));
+    if (text?.trim() && Number.isFinite(next)) put(next);
     setText(null);
   };
   return (
-    <span className="number">
+    <span className={`boxed number${plain ? " plain" : ""}`}>
+      {!plain && (
+        <span className="spin">
+          <button tabIndex={-1} aria-label={`${label} up`} onClick={() => put(value + step)}><CaretUp size={9} /></button>
+          <button tabIndex={-1} aria-label={`${label} down`} onClick={() => put(value - step)}><CaretDown size={9} /></button>
+        </span>
+      )}
       <input
         aria-label={label}
         title={label}
         inputMode="decimal"
-        value={text ?? String(Math.round(value * 100) / 100)}
+        value={text ?? value.toFixed(digits) + suffix}
         onChange={(event) => setText(event.target.value)}
         onBlur={commit}
         onFocus={(event) => event.currentTarget.select()}
@@ -94,56 +106,148 @@ export function NumberField({ label, value, min, max, step, suffix, onChange }: 
           if (event.key === "Enter") commit();
           if (event.key === "ArrowUp" || event.key === "ArrowDown") {
             event.preventDefault();
-            onChange(Math.min(max, Math.max(min, value + (event.key === "ArrowUp" ? step : -step))));
+            put(value + (event.key === "ArrowUp" ? step : -step));
           }
         }}
       />
-      {suffix && <span>{suffix}</span>}
     </span>
   );
 }
 
-const writes = (kind: MarkupKind) => TEXTUAL.has(kind) || MEASURES.has(kind);
+const DASHES: Record<LineStyle, string | undefined> = { solid: undefined, dashed: "9 6", dotted: "0.1 5", dashdot: "10 5 0.1 5" };
+const LINES: [LineStyle, string][] = [["solid", "Solid"], ["dashed", "Dashed"], ["dotted", "Dotted"], ["dashdot", "Dash dot"]];
+const ENDS: [Ending, string][] = [["none", "None"], ["arrow", "Closed arrow"], ["open", "Open arrow"], ["dot", "Circle"]];
 
-export function StyleControls({ compact = false }: { compact?: boolean }) {
+const LineSample = ({ line, width }: { line: LineStyle; width: number }) => (
+  <svg width={width} height="10" aria-hidden="true">
+    <path d={`M2 5H${width - 2}`} stroke="currentColor" strokeWidth="1.8" strokeLinecap={line === "solid" ? "butt" : "round"} strokeDasharray={DASHES[line]} />
+  </svg>
+);
+
+const EndSample = ({ end, flip }: { end: Ending; flip: boolean }) => (
+  <svg width="26" height="10" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="1.5" style={flip ? { transform: "scaleX(-1)" } : undefined}>
+    <path d="M2 5h20" />
+    {end === "arrow" && <path d="M24 5 17 1.500v7z" fill="currentColor" stroke="none" />}
+    {end === "open" && <path d="m18 1 5 4-5 4" />}
+    {end === "dot" && <circle cx="21" cy="5" r="3" fill="currentColor" stroke="none" />}
+  </svg>
+);
+
+function Choice<T extends string>({ label, value, options, sample, onPick }: { label: string; value: T; options: [T, string][]; sample: (value: T) => React.ReactNode; onPick: (value: T) => void }) {
+  return (
+    <button
+      className="boxed choice"
+      aria-label={label}
+      title={label}
+      onClick={(event) => {
+        const { left, bottom } = event.currentTarget.getBoundingClientRect();
+        showMenu(left, bottom + 2, options.map(([id, name]) => ({ label: name, detail: sample(id), checked: id === value, run: () => onPick(id) })));
+      }}
+    >
+      {sample(value)}
+      <Chevron size={13} />
+    </button>
+  );
+}
+
+export const LinePicker = ({ value, width }: { value: LineStyle; width: number }) => (
+  <Choice label="Line style" value={value} options={LINES} sample={(line) => <LineSample line={line} width={width} />} onPick={(lineStyle) => changeStyle({ lineStyle })} />
+);
+
+export const EndPicker = ({ side, value }: { side: "start" | "end"; value: Ending | undefined }) => (
+  <Choice label={side === "start" ? "Start" : "End"} value={value ?? "none"} options={ENDS} sample={(end) => <EndSample end={end} flip={side === "start"} />} onPick={(end) => changeStyle({ [side]: end })} />
+);
+
+export const FontPicker = ({ value }: { value: FontName }) => (
+  <select aria-label="Font" value={value} onChange={(event) => changeStyle({ font: event.target.value as FontName })}>
+    <option>Helvetica</option>
+    <option>Times</option>
+    <option>Courier</option>
+  </select>
+);
+
+export function SizePicker({ value }: { value: number }) {
+  return (
+    <span className="boxed size-picker">
+      <NumberField plain label="Font size" value={value} digits={Number.isInteger(value) ? 0 : 1} min={2} max={400} step={1} onChange={(fontSize) => changeStyle({ fontSize })} />
+      <button
+        aria-label="Font sizes"
+        onClick={(event) => {
+          const { left, bottom } = event.currentTarget.parentElement!.getBoundingClientRect();
+          showMenu(left, bottom + 2, FONT_SIZES.map((size) => ({ label: String(size), checked: size === value, run: () => changeStyle({ fontSize: size }) })));
+        }}
+      >
+        <Chevron size={13} />
+      </button>
+    </span>
+  );
+}
+
+const ALIGNS: [Align, string][] = [["left", "Align Left"], ["center", "Align Center"], ["right", "Align Right"]];
+
+export const fontEntries = (kind: MarkupKind, style: MarkupStyle) => [
+  { label: "Bold", checked: style.bold, run: () => changeStyle({ bold: !style.bold }) },
+  { label: "Italic", checked: style.italic, run: () => changeStyle({ italic: !style.italic }) },
+  ...(TEXTUAL.has(kind) ? ["-" as const, ...ALIGNS.map(([align, label]) => ({ label, checked: style.align === align, run: () => changeStyle({ align }) }))] : []),
+];
+
+export const setColor = (kind: MarkupKind, color: string | null) => color && changeStyle({ color, ...(MEASURES.has(kind) ? { textColor: color } : {}) });
+export const setFill = (fill: string | null) => changeStyle({ fill });
+export const writes = (kind: MarkupKind) => TEXTUAL.has(kind) || MEASURES.has(kind);
+export const lined = (kind: MarkupKind) => kind !== "texthighlight" && kind !== "count";
+export const styled = (kind: MarkupKind) => lined(kind) && kind !== "highlight";
+
+export function StyleStrip() {
   const { kind, style, locked } = useStyleTarget();
   if (!kind || !style) return null;
-  const row = (label: string, control: React.ReactNode) => (compact ? <span className="strip-item" key={label}><span>{label}</span>{control}</span> : <div className="field" key={label}><span>{label}</span>{control}</div>);
+  const Marker = ICONS["draw.highlight"]!;
   return (
-    <fieldset className={compact ? "strip" : "fields"} disabled={locked}>
-      {row("Color", <ColorButton label="Color" value={style.color} onPick={(color) => color && changeStyle({ color, ...(MEASURES.has(kind) ? { textColor: color } : {}) })} />)}
-      {FILLABLE.has(kind) && row("Fill", <ColorButton label="Fill color" value={style.fill} none onPick={(fill) => changeStyle({ fill })} />)}
-      {FILLABLE.has(kind) && style.fill && row("Fill Opacity", <NumberField label="Fill opacity" value={style.fillOpacity * 100} min={0} max={100} step={5} suffix="%" onChange={(v) => changeStyle({ fillOpacity: v / 100 })} />)}
-      {kind !== "texthighlight" && kind !== "count" && row("Width", <NumberField label="Line width" value={style.lineWidth} min={0} max={48} step={0.5} suffix="pt" onChange={(lineWidth) => changeStyle({ lineWidth })} />)}
-      {kind !== "texthighlight" && kind !== "count" && kind !== "highlight" && row("Style",
-        <select aria-label="Line style" value={style.lineStyle} onChange={(event) => changeStyle({ lineStyle: event.target.value as LineStyle })}>
-          <option value="solid">Solid</option>
-          <option value="dashed">Dashed</option>
-          <option value="dotted">Dotted</option>
-          <option value="dashdot">Dash dot</option>
-        </select>,
+    <fieldset className="strip" disabled={locked}>
+      <span>Line:</span>
+      <ColorButton label="Color" value={style.color} onPick={(color) => setColor(kind, color)} />
+      <NumberField label="Opacity" value={style.opacity * 100} min={5} max={100} step={5} suffix="%" onChange={(v) => changeStyle({ opacity: v / 100 })} />
+      {styled(kind) && <LinePicker value={style.lineStyle} width={82} />}
+      {lined(kind) && <NumberField label="Line width" value={style.lineWidth} digits={2} min={0} max={48} step={0.5} suffix=" pt" onChange={(lineWidth) => changeStyle({ lineWidth })} />}
+      {ENDED.has(kind) && (
+        <>
+          <span>Start:</span>
+          <EndPicker side="start" value={style.start} />
+          <span>End:</span>
+          <EndPicker side="end" value={style.end} />
+        </>
       )}
-      {row("Opacity", <NumberField label="Opacity" value={style.opacity * 100} min={5} max={100} step={5} suffix="%" onChange={(v) => changeStyle({ opacity: v / 100 })} />)}
-      {writes(kind) && row("Font",
-        <span className="group">
-          <select aria-label="Font" value={style.font} onChange={(event) => changeStyle({ font: event.target.value as FontName })}>
-            <option>Helvetica</option>
-            <option>Times</option>
-            <option>Courier</option>
-          </select>
-          <NumberField label="Font size" value={style.fontSize} min={2} max={400} step={1} onChange={(fontSize) => changeStyle({ fontSize })} />
+      {FILLABLE.has(kind) && (
+        <>
+          <span>Fill:</span>
+          <ColorButton label="Fill color" value={style.fill} none onPick={setFill} />
+          <NumberField label="Fill opacity" value={style.fillOpacity * 100} min={0} max={100} step={5} suffix="%" onChange={(v) => changeStyle({ fillOpacity: v / 100 })} />
+        </>
+      )}
+      {styled(kind) && (
+        <button className="boxed icon" aria-label="Highlight" title="Highlight" aria-pressed={!!style.highlight} onClick={() => changeStyle({ highlight: !style.highlight })}>
+          <Marker size={17} />
+        </button>
+      )}
+      {writes(kind) && (
+        <>
+          <span>Font:</span>
+          <FontPicker value={style.font} />
+          <SizePicker value={style.fontSize} />
           <ColorButton label="Text color" value={style.textColor} onPick={(textColor) => textColor && changeStyle({ textColor })} />
-        </span>,
-      )}
-      {TEXTUAL.has(kind) && row("Text",
-        <span className="group">
-          <button className="toggle" aria-label="Bold" aria-pressed={style.bold} onClick={() => changeStyle({ bold: !style.bold })}><TextB size={15} /></button>
-          <button className="toggle" aria-label="Italic" aria-pressed={style.italic} onClick={() => changeStyle({ italic: !style.italic })}><TextItalic size={15} /></button>
-          {([["left", TextAlignLeft], ["center", TextAlignCenter], ["right", TextAlignRight]] as [Align, typeof TextAlignLeft][]).map(([align, Glyph]) => (
-            <button key={align} className="toggle" aria-label={`Align ${align}`} aria-pressed={style.align === align} onClick={() => changeStyle({ align })}><Glyph size={15} /></button>
-          ))}
-        </span>,
+          <button
+            className="boxed choice"
+            onClick={(event) => {
+              const { left, bottom } = event.currentTarget.getBoundingClientRect();
+              showMenu(left, bottom + 2, fontEntries(kind, style));
+            }}
+          >
+            Style
+            <Chevron size={13} />
+          </button>
+        </>
       )}
     </fieldset>
   );
 }
+
+export const segmented = (kind: MarkupKind) => SEGMENTED.has(kind);

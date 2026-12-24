@@ -47,6 +47,16 @@ fn extract(session: State<Session>, id: u32, edits: Edits, pages: Vec<u32>, path
 }
 
 #[tauri::command(async)]
+fn create(session: State<Session>, path: String, width: f64, height: f64, count: u32) -> Outcome<()> {
+    session.create(&path, width, height, count)
+}
+
+#[tauri::command]
+fn user(session: State<Session>) -> String {
+    session.user()
+}
+
+#[tauri::command(async)]
 fn write_text(session: State<Session>, path: String, content: String) -> Outcome<()> {
     session.write_text(&path, &content)
 }
@@ -62,7 +72,7 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .manage(Session::default())
         .manage(Requested(Mutex::new(launched)))
-        .invoke_handler(tauri::generate_handler![open, bytes, inspect, close, save, change_pages, extract, write_text, requested])
+        .invoke_handler(tauri::generate_handler![open, bytes, inspect, close, save, change_pages, extract, create, user, write_text, requested])
         .build(tauri::generate_context!())
         .expect("Blueprint could not start");
     app.run(|handle, event| {

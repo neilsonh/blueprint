@@ -1,12 +1,15 @@
 import { Dialog } from "radix-ui";
 import { useState } from "react";
 import { calibrated, PRESETS } from "../engine/scale";
+import { parsePages } from "../engine/pages";
 import { formatLength, parseLength } from "../engine/units";
-import { COMMANDS, keysText } from "../state/commands";
-import { setScale, settleUnsaved } from "../state/documents";
-import { activeDoc, activePage, get, set, setSettings, useStore } from "../state/store";
+import { command, COMMANDS, keysText, TOOLBARS } from "../state/commands";
+import { changePages, createPdf, extractPages, setScale, settleUnsaved } from "../state/documents";
+import { activeDoc, activePage, DEFAULT_TOOLBARS, get, set, setSettings, useSlice, useStore, type PageDialog } from "../state/store";
 import { setTool } from "../state/tools";
 import { jumpTo } from "./Bars";
+import { ICONS } from "./glyphs";
+import { NumberField } from "./StyleControls";
 
 const close = () => set({ dialog: null });
 
@@ -129,7 +132,7 @@ function ShortcutsDialog() {
   return (
     <Shell title="Keyboard Shortcuts" wide>
       <dl className="shortcuts">
-        {COMMANDS.filter((c) => c.keys).map((c) => (
+        {COMMANDS.filter((c) => c.keys && !c.later).map((c) => (
           <div key={c.id}>
             <dt>{c.measure ? `Measure ${c.label}` : c.label}</dt>
             <dd><kbd>{keysText(c.keys!)}</kbd></dd>
@@ -144,12 +147,202 @@ function ShortcutsDialog() {
   );
 }
 
+const Buttons = ({ action, ready = true, danger }: { action: string; ready?: boolean; danger?: boolean }) => (
+  <div className="dialog-buttons">
+    <span className="spacer" />
+    <button type="button" className="button" onClick={close}>Cancel</button>
+    <button className={`button ${danger ? "danger" : "primary"}`} disabled={!ready}>{action}</button>
+  </div>
+);
+
+const PAGE_TITLES: Record<PageDialog, [string, string]> = {
+  rotate: ["Rotate Pages", "Rotate"],
+  extract: ["Extract Pages", "Extract…"],
+  delete: ["Delete Pages", "Delete"],
+  flatten: ["Flatten Markups", "Flatten"],
+};
+const TURNS_BY: [number, string][] = [[90, "Clockwise 90°"], [-90, "Counterclockwise 90°"], [180, "180°"]];
+
+function PagesDialog({ op }: { op: PageDialog }) {
+  const total = activeDoc(get())?.pages.length ?? 0;
+  const current = activePage(get());
+  const [which, setWhich] = useState<"current" | "all" | "range">(op === "flatten" ? "all" : "current");
+  const [range, setRange] = useState("");
+  const [degrees, setDegrees] = useState(90);
+  const pages = which === "current" ? [current] : which === "all" ? Array.from({ length: total }, (_, i) => i + 1) : parsePages(range, total);
+  const everything = op === "delete" && pages?.length === total;
+  const [title, action] = PAGE_TITLES[op];
+  const apply = () => {
+    if (!pages || everything) return;
+    close();
+    if (op === "extract") void extractPages(pages);
+    else void changePages(op === "rotate" ? { kind: "rotate", pages, degrees } : { kind: op, pages });
+  };
+  return (
+    <Shell title={title}>
+      <form onSubmit={(event) => { event.preventDefault(); apply(); }}>
+        <div className="choices" role="radiogroup" aria-label="Pages">
+          <label><input type="radio" name="pages" checked={which === "current"} onChange={() => setWhich("current")} />Current page ({current})</label>
+          {op !== "delete" && <label><input type="radio" name="pages" checked={which === "all"} onChange={() => setWhich("all")} />All pages ({total})</label>}
+          <label>
+            <input type="radio" name="pages" checked={which === "range"} onChange={() => setWhich("range")} />
+            Pages
+            <input aria-label="Page range" placeholder="1-3, 5" value={range} onFocus={() => setWhich("range")} onChange={(event) => setRange(event.target.value)} />
+          </label>
+        </div>
+        {which === "range" && range && !pages && <p className="hint">Type page numbers from 1 to {total}, like 1-3, 5.</p>}
+        {everything && <p className="hint">A PDF needs at least one page left.</p>}
+        {op === "rotate" && (
+          <label className="field spaced">
+            <span>Direction</span>
+            <select value={degrees} onChange={(event) => setDegrees(Number(event.target.value))}>
+              {TURNS_BY.map(([value, name]) => <option key={value} value={value}>{name}</option>)}
+            </select>
+          </label>
+        )}
+        {op === "flatten" && <p className="hint">Markups on these pages become part of the drawing. You can't edit them after that, and this can't be undone.</p>}
+        <Buttons action={action} ready={!!pages && !everything} danger={op === "delete"} />
+      </form>
+    </Shell>
+  );
+}
+
+function InsertDialog() {
+  const doc = activeDoc(get());
+  const page = activePage(get());
+  const [after, setAfter] = useState(page);
+  const [count, setCount] = useState(1);
+  if (!doc) return null;
+  const { width, height } = doc.pages[page - 1]!;
+  return (
+    <Shell title="Insert Blank Pages">
+      <form onSubmit={(event) => { event.preventDefault(); close(); void changePages({ kind: "insert", after, width, height, count }); }}>
+        <div className="fields">
+          <div className="field"><span>After page</span><NumberField label="After page" value={after} min={0} max={doc.pages.length} step={1} onChange={(value) => setAfter(Math.round(value))} /></div>
+          <div className="field"><span>How many</span><NumberField label="How many" value={count} min={1} max={500} step={1} onChange={(value) => setCount(Math.round(value))} /></div>
+        </div>
+        <p className="hint">New pages match the current page: {(width / 72).toFixed(2)} x {(height / 72).toFixed(2)} in.</p>
+        <Buttons action="Insert" />
+      </form>
+    </Shell>
+  );
+}
+
+const SHEETS: [string, number, number][] = [
+  ["Letter (8.5 x 11 in)", 8.5, 11],
+  ["Legal (8.5 x 14 in)", 8.5, 14],
+  ["Tabloid (11 x 17 in)", 11, 17],
+  ["ARCH C (18 x 24 in)", 18, 24],
+  ["ANSI D (22 x 34 in)", 22, 34],
+  ["ARCH D (24 x 36 in)", 24, 36],
+  ["ARCH E1 (30 x 42 in)", 30, 42],
+  ["ARCH E (36 x 48 in)", 36, 48],
+];
+
+function NewDialog() {
+  const [sheet, setSheet] = useState(0);
+  const [wide, setWide] = useState(false);
+  const [count, setCount] = useState(1);
+  const make = () => {
+    const [, short, long] = SHEETS[sheet]!;
+    close();
+    void createPdf((wide ? long : short) * 72, (wide ? short : long) * 72, count);
+  };
+  return (
+    <Shell title="New PDF">
+      <form onSubmit={(event) => { event.preventDefault(); make(); }}>
+        <div className="fields">
+          <label className="field">
+            <span>Page size</span>
+            <select autoFocus value={sheet} onChange={(event) => { const next = Number(event.target.value); setSheet(next); setWide(next > 2); }}>
+              {SHEETS.map(([name], i) => <option key={name} value={i}>{name}</option>)}
+            </select>
+          </label>
+          <label className="field">
+            <span>Orientation</span>
+            <select value={wide ? "wide" : "tall"} onChange={(event) => setWide(event.target.value === "wide")}>
+              <option value="tall">Portrait</option>
+              <option value="wide">Landscape</option>
+            </select>
+          </label>
+          <div className="field"><span>Pages</span><NumberField label="Pages" value={count} min={1} max={500} step={1} onChange={(value) => setCount(Math.round(value))} /></div>
+        </div>
+        <Buttons action="Create…" />
+      </form>
+    </Shell>
+  );
+}
+
+function DocumentDialog() {
+  const doc = activeDoc(get());
+  if (!doc) return null;
+  const size = doc.pages[activePage(get()) - 1]!;
+  const facts = [["Name", doc.name], ["Location", doc.path], ["Pages", String(doc.pages.length)], ["Page size", `${(size.width / 72).toFixed(2)} x ${(size.height / 72).toFixed(2)} in`], ["Markups", String(doc.present.markups.length)], ["Bookmarks", String(doc.bookmarks.length)]];
+  return (
+    <Shell title="Document Properties">
+      <dl className="facts">
+        {facts.map(([name, value]) => <div key={name}><dt>{name}</dt><dd>{value}</dd></div>)}
+      </dl>
+      <div className="dialog-buttons">
+        <span className="spacer" />
+        <button className="button primary" onClick={close}>Close</button>
+      </div>
+    </Shell>
+  );
+}
+
+function ToolbarsDialog() {
+  const s = useSlice((st) => ({ shown: st.settings.toolbars, hidden: st.settings.hiddenTools }));
+  const names = Object.keys(TOOLBARS).filter((name) => TOOLBARS[name]!.length);
+  const [open, setOpen] = useState(s.shown[0] ?? names[0]!);
+  const flip = (list: string[], item: string) => (list.includes(item) ? list.filter((other) => other !== item) : [...list, item]);
+  return (
+    <Shell title="Customize Toolbars" wide>
+      <div className="toolbars">
+        <div className="toolbars-names">
+          {names.map((name) => (
+            <div key={name} className={name === open ? "on" : undefined}>
+              <input type="checkbox" aria-label={`Show ${name}`} checked={s.shown.includes(name)} onChange={() => setSettings({ toolbars: flip(s.shown, name) })} />
+              <button onClick={() => setOpen(name)}>{name}</button>
+            </div>
+          ))}
+        </div>
+        <div className="toolbars-tools">
+          {TOOLBARS[open]!.filter((id) => id !== "|").map((id) => {
+            const Glyph = ICONS[id]!;
+            return (
+              <label key={id} className="check">
+                <input type="checkbox" checked={!s.hidden.includes(id)} onChange={() => setSettings({ hiddenTools: flip(s.hidden, id) })} />
+                <Glyph size={18} />
+                {command(id).label}
+              </label>
+            );
+          })}
+        </div>
+      </div>
+      <p className="hint">Drag the dotted handle at the left of a toolbar to move it.</p>
+      <div className="dialog-buttons">
+        <button className="button" onClick={() => setSettings({ toolbars: DEFAULT_TOOLBARS, hiddenTools: [] })}>Reset</button>
+        <span className="spacer" />
+        <button className="button primary" onClick={close}>Close</button>
+      </div>
+    </Shell>
+  );
+}
+
 export function Dialogs() {
   const dialog = useStore((s) => s.dialog);
-  if (!dialog) return null;
-  if (dialog.kind === "scale") return <ScaleDialog distance={dialog.distance} />;
-  if (dialog.kind === "unsaved") return <UnsavedDialog {...dialog} />;
-  if (dialog.kind === "goto") return <GoToDialog />;
-  if (dialog.kind === "author") return <AuthorDialog />;
-  return <ShortcutsDialog />;
+  switch (dialog?.kind) {
+    case undefined: return null;
+    case "scale": return <ScaleDialog distance={dialog.distance} />;
+    case "unsaved": return <UnsavedDialog {...dialog} />;
+    case "goto": return <GoToDialog />;
+    case "author": return <AuthorDialog />;
+    case "pages": return <PagesDialog op={dialog.op} />;
+    case "insert": return <InsertDialog />;
+    case "new": return <NewDialog />;
+    case "document": return <DocumentDialog />;
+    case "toolbars": return <ToolbarsDialog />;
+    case "shortcuts": return <ShortcutsDialog />;
+  }
 }

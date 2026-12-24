@@ -4,7 +4,7 @@ import { backend, onFiles, onQuit } from "./bridge";
 import { warmUp } from "./engine/renderer";
 import { commandFor, runCommand } from "./state/commands";
 import { mayQuit, openPath, openPaths } from "./state/documents";
-import { get, set, useSlice } from "./state/store";
+import { get, set, setSettings, useSlice } from "./state/store";
 import { cancelStep, finishDraft } from "./state/tools";
 import { BottomBar, fileName, MenuBar, PropertiesBar, Tabs, ToolBar } from "./ui/Bars";
 import { ContextMenu } from "./ui/ContextMenu";
@@ -54,6 +54,7 @@ export function App() {
   useEffect(() => {
     warmUp();
     void backend.requested().then(openPaths);
+    if (!get().settings.author) void backend.user().then((author) => setSettings({ author }), () => {});
     const stops = [onFiles((paths) => void openPaths(paths), (dropping) => get().dropping !== dropping && set({ dropping })), onQuit(mayQuit)];
     window.addEventListener("keydown", onKey);
     return () => {
@@ -67,30 +68,34 @@ export function App() {
       <ToolBar />
       <PropertiesBar />
       <div className="workspace">
-        <LeftRail />
-        <LeftPanels />
-        <main className="center">
-          <Tabs />
-          <div className={`panes ${s.split}`}>
-            {s.any ? (
-              <>
-                <Viewer pane={0} />
-                {s.split !== "none" && <Viewer pane={1} />}
-              </>
-            ) : (
-              <Start />
-            )}
-            {s.notice && (
-              <div className="notice" role="alert">
-                {s.notice}
-                <button className="toggle" aria-label="Dismiss" onClick={() => set({ notice: null })}><X size={14} /></button>
+        <div className="stack">
+          <div className="upper">
+            <LeftRail />
+            <LeftPanels />
+            <main className="center">
+              <Tabs />
+              <div className={`panes ${s.split}`}>
+                {s.any ? (
+                  <>
+                    <Viewer pane={0} />
+                    {s.split !== "none" && <Viewer pane={1} />}
+                  </>
+                ) : (
+                  <Start />
+                )}
+                {s.notice && (
+                  <div className="notice" role="alert">
+                    {s.notice}
+                    <button className="toggle" aria-label="Dismiss" onClick={() => set({ notice: null })}><X size={14} /></button>
+                  </div>
+                )}
+                {s.busy && <div className="busy" role="status">{s.busy}</div>}
               </div>
-            )}
-            {s.busy && <div className="busy" role="status">{s.busy}</div>}
+              <BottomBar />
+            </main>
           </div>
           <MarkupsList />
-          <BottomBar />
-        </main>
+        </div>
         <RightPanels />
         <RightRail />
       </div>

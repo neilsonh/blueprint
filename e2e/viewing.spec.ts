@@ -21,6 +21,7 @@ test("pages, labels, bookmarks, search and split view", async ({ page }, info) =
   await expect(field).toHaveValue("A-102 - FLOOR PLAN (2 of 6)");
   await page.keyboard.press(`${mod}+f`);
   await page.getByRole("textbox", { name: "Search" }).fill("room 412");
+  await page.keyboard.press("Enter");
   await expect(page.locator(".hit-row")).toHaveCount(2);
   await page.locator(".hit-row:not(.page) .hit").click();
   await expect(field).toHaveValue("A-104 - FLOOR PLAN (4 of 6)");
@@ -54,7 +55,8 @@ test("rotating and deleting pages then saving", async ({ page }, info) => {
   await page.keyboard.press(`${mod}+Shift+Equal`);
   await expect(page.locator(".bar-text").last()).toHaveText("30.00 x 42.00 in");
   await page.getByRole("menuitem", { name: "Document" }).click();
-  await page.getByRole("menuitem", { name: "Delete Page" }).click();
+  await page.getByRole("menuitem", { name: "Delete Pages…" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Delete" }).click();
   await expect(page.getByRole("textbox", { name: "Page" })).toHaveValue(/of 5\)/);
   await expect(page.locator(".unsaved")).toHaveCount(1);
   await expect(page.locator(".thumbnail")).toHaveCount(5);

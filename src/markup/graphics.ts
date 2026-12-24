@@ -1,6 +1,7 @@
 import { boundsOf, distance, rectOf, type PagePoint, type Rect } from "../engine/geometry";
+import { formatLength } from "../engine/units";
 import { circleOf, circleThrough, labelPoint, measureText } from "./measure";
-import { CLOSED, MEASURES, type FontName, type LineStyle, type Markup, type MarkupStyle } from "./types";
+import { CLOSED, MEASURES, SEGMENTED, type Ending, type FontName, type LineStyle, type Markup, type MarkupStyle } from "./types";
 
 export type Segment = ["M" | "L" | "C" | "Z", number[]];
 export type PathOp = { op: "path"; d: Segment[]; stroke?: string; fill?: string; width: number; dash: number[]; strokeAlpha: number; fillAlpha: number; multiply: boolean };
@@ -186,7 +187,7 @@ function build(markup: Markup, feetPerPoint: number | null): Op[] {
       dash: dashes(style.lineStyle, style.lineWidth),
       strokeAlpha: style.opacity,
       fillAlpha: style.opacity * style.fillOpacity,
-      multiply: false,
+      multiply: !!style.highlight,
       ...extra,
     });
   const solid = (d: Segment[]) => path(d, { stroke: undefined, fill: style.color, fillAlpha: style.opacity, dash: [] });
@@ -209,7 +210,27 @@ function build(markup: Markup, feetPerPoint: number | null): Op[] {
       put(text, x, top + style.fontSize * ASCENT + i * style.fontSize * LINE_HEIGHT);
     });
   };
-  const label = () => centered(measureText(markup, feetPerPoint), labelPoint(markup));
+  const label = () => style.caption !== false && centered(measureText(markup, feetPerPoint), labelPoint(markup));
+  const ending = (shape: Ending | undefined, from: PagePoint, at: PagePoint) => {
+    if (shape === "arrow") solid(arrowHead(from, at, style.lineWidth));
+    if (shape === "open") path(arrowHead(from, at, style.lineWidth).slice(0, 3).map(([, spot], i, wings): Segment => [i ? "L" : "M", i === 1 ? wings[0]![1] : i ? spot : wings[1]![1]]), { dash: [] });
+    if (shape === "dot") solid(circlePath(at, Math.max(2.5, style.lineWidth * 1.8)));
+  };
+  const endings = () => {
+    ending(style.start, points[1]!, points[0]!);
+    ending(style.end, points[points.length - 2]!, points[points.length - 1]!);
+  };
+  const segments = () => {
+    if (!style.segments || feetPerPoint === null) return;
+    const loop = CLOSED.has(kind) ? [...points, points[0]!] : points;
+    for (let i = 1; i < loop.length; i++) {
+      const [from, to] = [loop[i - 1]!, loop[i]!];
+      const raw = Math.atan2(to.y - from.y, to.x - from.x);
+      const angle = raw > Math.PI / 2 + 1e-6 || raw <= -Math.PI / 2 + 1e-6 ? raw + Math.PI : raw;
+      const lift = style.fontSize * 0.8;
+      centered(formatLength(distance(from, to) * feetPerPoint), { x: (from.x + to.x) / 2 + Math.sin(angle) * lift, y: (from.y + to.y) / 2 - Math.cos(angle) * lift }, angle);
+    }
+  };
   const [a, b, c, d] = points as [PagePoint, PagePoint, PagePoint, PagePoint];
 
   switch (kind) {
@@ -263,11 +284,10 @@ function build(markup: Markup, feetPerPoint: number | null): Op[] {
       for (let i = 0; i + 1 < points.length; i += 2) path(boxPath(rectOf(points[i]!, points[i + 1]!)), { stroke: undefined, fill: style.color, fillAlpha: style.opacity, multiply: true });
       break;
     case "line":
-      path(line([a, b]));
-      break;
     case "arrow":
-      path(line([a, b]));
-      solid(arrowHead(a, b, style.lineWidth));
+    case "polyline":
+      path(line(points));
+      if (points.length > 1) endings();
       break;
     case "arc":
       path(arcThrough(points));
@@ -275,7 +295,7 @@ function build(markup: Markup, feetPerPoint: number | null): Op[] {
     case "length":
     case "dimension": {
       const dim = dimensionLine(points);
-      const text = kind === "length" ? measureText(markup, feetPerPoint) : markup.text;
+      const text = kind === "dimension" ? markup.text : style.caption === false ? "" : measureText(markup, feetPerPoint);
       const span = distance(dim.from, dim.to);
       const raw = Math.atan2(dim.to.y - dim.from.y, dim.to.x - dim.from.x);
       const angle = raw > Math.PI / 2 + 1e-6 || raw <= -Math.PI / 2 + 1e-6 ? raw + Math.PI : raw;
@@ -305,7 +325,7 @@ function build(markup: Markup, feetPerPoint: number | null): Op[] {
       path(line([a, b]));
       solid(arrowHead(a, b, style.lineWidth));
       if (kind === "diameter") solid(arrowHead(b, a, style.lineWidth));
-      centered(measureText(markup, feetPerPoint), { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 - style.fontSize * 0.8 });
+      if (style.caption !== false) centered(measureText(markup, feetPerPoint), { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 - style.fontSize * 0.8 });
       break;
     }
     case "angle": {
@@ -318,7 +338,7 @@ function build(markup: Markup, feetPerPoint: number | null): Op[] {
       if (sweep < -Math.PI) sweep += Math.PI * 2;
       path(arcPath(b, radius, from, sweep));
       const out = radius + style.fontSize * 1.4;
-      centered(measureText(markup, feetPerPoint), { x: b.x + Math.cos(from + sweep / 2) * out, y: b.y + Math.sin(from + sweep / 2) * out });
+      if (style.caption !== false) centered(measureText(markup, feetPerPoint), { x: b.x + Math.cos(from + sweep / 2) * out, y: b.y + Math.sin(from + sweep / 2) * out });
       break;
     }
     case "count": {
@@ -334,6 +354,7 @@ function build(markup: Markup, feetPerPoint: number | null): Op[] {
     default:
       path(line(points, CLOSED.has(kind)), CLOSED.has(kind) && kind !== "perimeter" ? { fill } : {});
       if (MEASURES.has(kind) && points.length > 1) label();
+      if (SEGMENTED.has(kind)) segments();
   }
   return ops;
 }

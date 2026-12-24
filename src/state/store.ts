@@ -33,11 +33,12 @@ export type Doc = {
 export type Draft = { pane: number; page: number; kind: MarkupKind | "calibrate"; points: PagePoint[]; stage: number };
 export type Focus = { rect: Rect | null; camera: Camera | null; key: number };
 export type Pane = { docId: number | null; page: number; back: Place[]; forward: Place[] };
-export type SearchHit = { page: number; rects: Rect[]; before: string; match: string; after: string };
+export type SearchHit = { page: number; rects: Rect[]; before: string; match: string; after: string; markup?: string };
 export type ChestItem = { id: string; kind: MarkupKind; subject: string; text: string; style: MarkupStyle; set: "mine" | "recent" };
 export type LeftPanel = "files" | "thumbnails" | "bookmarks" | "chest";
 export type RightPanel = "properties" | "measurements" | "search";
-export type Dialog = { kind: "scale"; distance: number | null } | { kind: "unsaved"; docIds: number[]; quitting: boolean } | { kind: "shortcuts" } | { kind: "goto" } | { kind: "author" };
+export type PageDialog = "rotate" | "extract" | "delete" | "flatten";
+export type Dialog = { kind: "scale"; distance: number | null } | { kind: "unsaved"; docIds: number[]; quitting: boolean } | { kind: "shortcuts" } | { kind: "goto" } | { kind: "author" } | { kind: "pages"; op: PageDialog } | { kind: "insert" } | { kind: "new" } | { kind: "document" } | { kind: "toolbars" };
 
 export type Settings = {
   author: string;
@@ -54,6 +55,12 @@ export type Settings = {
   recents: string[];
   chest: ChestItem[];
   styles: Partial<Record<MarkupKind, MarkupStyle>>;
+  toolbars: string[];
+  hiddenTools: string[];
+  toolbarsLocked: boolean;
+  columnWidths: Record<string, number>;
+  hiddenColumns: string[];
+  shut: string[];
 };
 
 type State = {
@@ -70,6 +77,8 @@ type State = {
   preview: Markup[] | null;
   lasso: { page: number; a: PagePoint; b: PagePoint } | null;
   textRects: { page: number; rects: Rect[]; text: string } | null;
+  reuse: boolean;
+  markupsHidden: boolean;
   focus: (Focus | null)[];
   zoomRequest: { pane: number; kind: "in" | "out" | "fit"; key: number } | null;
   snapped: { point: PagePoint; kind: SnapKind } | null;
@@ -84,21 +93,28 @@ type State = {
 
 const SETTINGS_KEY = "blueprint.settings";
 
+export const DEFAULT_TOOLBARS = ["File", "Rotation", "Advanced", "Text", "Shapes", "Measure"];
 const DEFAULTS: Settings = {
   author: "",
   left: "thumbnails",
   right: null,
   leftWidth: 384,
-  rightWidth: 300,
+  rightWidth: 380,
   listOpen: false,
-  listHeight: 240,
-  thumbnailWidth: 104,
+  listHeight: 260,
+  thumbnailWidth: 160,
   wheel: "zoom",
   snap: true,
   dimmed: false,
   recents: [],
   chest: [],
   styles: {},
+  toolbars: DEFAULT_TOOLBARS,
+  hiddenTools: [],
+  toolbarsLocked: false,
+  columnWidths: {},
+  hiddenColumns: ["label", "measured"],
+  shut: [],
 };
 
 function loadSettings(): Settings {
@@ -119,6 +135,8 @@ export const useStore = create<State>(() => ({
   fit: "page",
   tool: { kind: "pan" },
   sticky: false,
+  reuse: false,
+  markupsHidden: false,
   selection: [],
   editing: null,
   draft: null,

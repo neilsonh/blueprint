@@ -4,11 +4,12 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { boundsOf } from "../engine/geometry";
 import { graphicsOf } from "../markup/graphics";
 import { paintMarkup } from "../markup/paint";
-import { createMarkup, defaultStyle, LABELS } from "../markup/types";
-import { runCommand } from "../state/commands";
+import { createMarkup, LABELS } from "../markup/types";
+import { readCamera, readView, watchCamera } from "../state/cameras";
+import { runCommand, STAMP_ITEMS } from "../state/commands";
 import { changePages, extractPages, goToPage, openPath } from "../state/documents";
 import { activeDoc, activePage, get, setSettings, useSlice, useStore, type ChestItem, type Doc, type LeftPanel } from "../state/store";
-import { setTool, stampBox, STAMPS } from "../state/tools";
+import { setTool, stampBox } from "../state/tools";
 import { fileName, ListToggle } from "./Bars";
 import { showMenu } from "./ContextMenu";
 import { Bookmarks as BookmarksIcon, Chest, Files as FilesIcon, PeakIcon, Thumbs, type Glyph } from "./glyphs";
@@ -22,6 +23,7 @@ const PANELS: [LeftPanel, string, Glyph][] = [
 
 export function LeftRail() {
   const left = useStore((s) => s.settings.left);
+  const listOpen = useStore((s) => s.settings.listOpen);
   return (
     <nav className="rail" aria-label="Panels">
       {PANELS.map(([id, label, Glyph]) => (
@@ -30,7 +32,7 @@ export function LeftRail() {
         </button>
       ))}
       <span className="spacer" />
-      <ListToggle />
+      {!listOpen && <ListToggle />}
     </nav>
   );
 }
@@ -106,7 +108,7 @@ function Files() {
 const LABEL_HEIGHT = 34;
 const GAP = 10;
 
-function Thumbnail({ doc, page, width, height }: { doc: Doc; page: number; width: number; height: number }) {
+function Thumbnail({ doc, page, width, height, current }: { doc: Doc; page: number; width: number; height: number; current: boolean }) {
   const ref = useRef<HTMLCanvasElement>(null);
   const size = doc.pages[page - 1]!;
   const scale = Math.min(width / size.width, height / size.height);
@@ -135,7 +137,32 @@ function Thumbnail({ doc, page, width, height }: { doc: Doc; page: number; width
       live = false;
     };
   }, [doc.renderer, page, w, h, scale, present, version]);
-  return <canvas ref={ref} style={{ width: w, height: h }} />;
+  return (
+    <span className="thumbnail-sheet" style={{ width: w, height: h }}>
+      <canvas ref={ref} />
+      {current && <Region width={size.width} height={size.height} />}
+    </span>
+  );
+}
+
+function Region({ width, height }: { width: number; height: number }) {
+  const ref = useRef<HTMLElement>(null);
+  const focused = useStore((s) => s.focused);
+  useLayoutEffect(() => {
+    const place = (pane: number) => {
+      const [camera, view, box] = [readCamera(focused), readView(focused), ref.current];
+      if (pane !== focused || !camera || !view || !box) return;
+      const clamp = (value: number, most: number) => (Math.min(most, Math.max(0, value)) / most) * 100;
+      const [left, top] = [clamp(-camera.x / camera.zoom, width), clamp(-camera.y / camera.zoom, height)];
+      box.style.left = `${left}%`;
+      box.style.top = `${top}%`;
+      box.style.width = `${clamp((view.width - camera.x) / camera.zoom, width) - left}%`;
+      box.style.height = `${clamp((view.height - camera.y) / camera.zoom, height) - top}%`;
+    };
+    place(focused);
+    return watchCamera(place);
+  }, [focused, width, height]);
+  return <i ref={ref} className="region" />;
 }
 
 function Thumbnails({ doc }: { doc: Doc }) {
@@ -194,7 +221,7 @@ function Thumbnails({ doc }: { doc: Doc }) {
                 .map((p) => (
                   <button key={p} className={`thumbnail${p === page ? " on" : ""}${chosen.includes(p) ? " chosen" : ""}`} title={doc.pages[p - 1]!.label} onClick={(event) => pick(event, p)} onContextMenu={(event) => menu(event, p)}>
                     <span className="thumbnail-frame" style={{ width: width + 6, height: height + 6 }}>
-                      <Thumbnail doc={doc} page={p} width={width} height={height} />
+                      <Thumbnail doc={doc} page={p} width={width} height={height} current={p === page} />
                     </span>
                     <span className="thumbnail-label" style={{ maxWidth: width + 6 }}>{doc.pages[p - 1]!.label}</span>
                     <span className="thumbnail-label">{scales?.[p]?.label ?? "Scale Not Set"}</span>
@@ -293,10 +320,6 @@ function ToolChest() {
   const chest = useStore((s) => s.settings.chest);
   const active = useStore((s) => (s.tool.kind === "draw" ? s.tool.preset?.id : undefined));
   const has = useStore((s) => !!activeDoc(s));
-  const stamps = useMemo<ChestItem[]>(() => {
-    const style = defaultStyle("stamp");
-    return STAMPS.map((text) => ({ id: `stamp:${text}`, kind: "stamp", subject: "Stamp", text, style: { ...style, ...(/REJECT|VOID|NOT|REVISE/.test(text) ? {} : { color: "#0070c0", textColor: "#0070c0" }) }, set: "mine" }));
-  }, []);
   const mine = chest.filter((item) => item.set === "mine");
   const recent = chest.filter((item) => item.set === "recent");
   const grid = (items: ChestItem[], removable = false) => (
@@ -326,7 +349,7 @@ function ToolChest() {
       <h3>My Tools</h3>
       {mine.length ? grid(mine, true) : <p className="empty">Right-click a markup and choose Add to Tool Chest.</p>}
       <h3>Stamps</h3>
-      {grid(stamps)}
+      {grid(STAMP_ITEMS)}
     </div>
   );
 }

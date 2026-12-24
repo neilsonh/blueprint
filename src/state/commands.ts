@@ -1,16 +1,38 @@
 import { chooseTarget, backend, mac } from "../bridge";
 import { formatQuantity, quantityOf } from "../markup/measure";
-import { LABELS, type MarkupKind } from "../markup/types";
+import { defaultStyle, LABELS, MEASURES, type MarkupKind } from "../markup/types";
 import { copy, cut, duplicate, paste, selectAll } from "./clipboard";
-import { changePages, closeDoc, extractPages, goToPage, nextKey, openDialog, putMarkups, redo, removeMarkups, saveDoc, setSplit, travel, undo } from "./documents";
-import { activeDoc, activePage, fail, get, isDirty, scaleOf, selected, set, setSettings, type State } from "./store";
-import { setTool } from "./tools";
+import { changePages, closeDoc, goToPage, nextKey, openDialog, putMarkups, redo, record, removeMarkups, saveDoc, setSplit, travel, undo } from "./documents";
+import { activeDoc, activePage, fail, get, isDirty, scaleOf, selected, set, setSettings, type ChestItem, type PageDialog, type State } from "./store";
+import { setTool, STAMPS } from "./tools";
 
-export type Command = { id: string; label: string; keys?: string; run: () => void; on?: (s: State) => boolean; ready?: (s: State) => boolean; measure?: boolean };
+export type Command = { id: string; label: string; keys?: string; run: () => void; on?: (s: State) => boolean; ready?: (s: State) => boolean; measure?: boolean; later?: boolean };
 
 const hasDoc = (s: State) => activeDoc(s) !== null;
 const hasSelection = (s: State) => s.selection.length > 0;
 const doc = () => activeDoc(get());
+
+const TYPEWRITER = "typewriter";
+const typewriter = (): ChestItem => ({ id: TYPEWRITER, kind: "text", subject: "Typewriter", text: "", style: { ...defaultStyle("text"), lineWidth: 0 }, set: "mine" });
+const stampItem = (text: string): ChestItem => {
+  const style = defaultStyle("stamp");
+  return { id: `stamp:${text}`, kind: "stamp", subject: "Stamp", text, style: { ...style, ...(/REJECT|VOID|NOT|REVISE/.test(text) ? {} : { color: "#0070c0", textColor: "#0070c0" }) }, set: "mine" };
+};
+export const STAMP_ITEMS = STAMPS.map(stampItem);
+
+const later = (id: string, label: string, keys?: string, measure = false): Command => ({ id, label, keys, measure, later: true, ready: () => false, run: () => {} });
+const pagesDialog = (op: PageDialog) => () => set({ dialog: { kind: "pages", op } });
+const repeating = (s: State) => s.reuse || s.sticky || (s.tool.kind === "draw" && MEASURES.has(s.tool.markup));
+const toggleReuse = () => set((s) => ({ reuse: !s.reuse, sticky: false }));
+
+export function reorder(front: boolean) {
+  const ids = new Set(get().selection);
+  record((snapshot) => {
+    const moving = snapshot.markups.filter((m) => ids.has(m.id)).map((m) => ({ ...m, native: false }));
+    const rest = snapshot.markups.filter((m) => !ids.has(m.id));
+    return { ...snapshot, markups: front ? [...rest, ...moving] : [...moving, ...rest] };
+  });
+}
 
 const draws = (markup: MarkupKind, keys?: string, measure = false): Command => ({
   id: `draw.${markup}`,
@@ -18,7 +40,7 @@ const draws = (markup: MarkupKind, keys?: string, measure = false): Command => (
   keys,
   measure,
   ready: hasDoc,
-  on: (s) => s.tool.kind === "draw" && s.tool.markup === markup,
+  on: (s) => s.tool.kind === "draw" && s.tool.markup === markup && s.tool.preset?.id !== TYPEWRITER,
   run: () => setTool({ kind: "draw", markup }),
 });
 
@@ -47,6 +69,10 @@ export async function exportList() {
 }
 
 export const COMMANDS: Command[] = [
+  { id: "file.new", label: "New PDF…", keys: "mod+n", run: () => set({ dialog: { kind: "new" } }) },
+  later("file.print", "Print…", "mod+p"),
+  later("file.email", "Email…"),
+  later("file.notebook", "Notebook"),
   { id: "file.open", label: "Open…", keys: "mod+o", run: () => void openDialog() },
   { id: "file.save", label: "Save", keys: "mod+s", ready: (s) => !!activeDoc(s) && isDirty(activeDoc(s)!), run: () => doc() && void saveDoc(doc()!.id) },
   { id: "file.saveAs", label: "Save As…", keys: "mod+shift+s", ready: hasDoc, run: () => doc() && void saveDoc(doc()!.id, true) },
@@ -57,7 +83,7 @@ export const COMMANDS: Command[] = [
   { id: "edit.cut", label: "Cut", keys: "mod+x", ready: hasSelection, run: cut },
   { id: "edit.copy", label: "Copy", keys: "mod+c", ready: (s) => hasSelection(s) || !!s.textRects, run: copy },
   { id: "edit.paste", label: "Paste", keys: "mod+v", ready: hasDoc, run: () => paste() },
-  { id: "edit.duplicate", label: "Duplicate", keys: "mod+d", ready: hasSelection, run: duplicate },
+  { id: "edit.duplicate", label: "Duplicate", ready: hasSelection, run: duplicate },
   { id: "edit.selectAll", label: "Select All Markups on Page", keys: "mod+a", ready: hasDoc, run: selectAll },
   { id: "edit.delete", label: "Delete", keys: "Delete", ready: hasSelection, run: () => removeMarkups(get().selection) },
   { id: "edit.find", label: "Search", keys: "mod+f", ready: hasDoc, run: () => { setSettings({ right: "search" }); window.setTimeout(() => document.querySelector<HTMLInputElement>("#search-field")?.select()); } },
@@ -90,10 +116,55 @@ export const COMMANDS: Command[] = [
   { id: "panel.properties", label: "Properties", keys: "alt+p", on: (s) => s.settings.right === "properties", run: () => toggleRight("properties") },
   { id: "panel.measurements", label: "Measurements", keys: "alt+u", on: (s) => s.settings.right === "measurements", run: () => toggleRight("measurements") },
   { id: "panel.search", label: "Search", keys: "alt+1", on: (s) => s.settings.right === "search", run: () => toggleRight("search") },
-  { id: "document.rotateRight", label: "Rotate Page Clockwise", keys: "mod+shift+=", ready: hasDoc, run: () => void changePages({ kind: "rotate", pages: [activePage(get())], degrees: 90 }) },
-  { id: "document.rotateLeft", label: "Rotate Page Counterclockwise", keys: "mod+shift+-", ready: hasDoc, run: () => void changePages({ kind: "rotate", pages: [activePage(get())], degrees: -90 }) },
-  { id: "document.extract", label: "Extract Page…", ready: hasDoc, run: () => void extractPages([activePage(get())]) },
-  { id: "document.delete", label: "Delete Page", ready: (s) => (activeDoc(s)?.pages.length ?? 0) > 1, run: () => void changePages({ kind: "delete", pages: [activePage(get())] }) },
+  { id: "document.rotateRight", label: "Rotate Clockwise", keys: "mod+shift+=", ready: hasDoc, run: () => void changePages({ kind: "rotate", pages: [activePage(get())], degrees: 90 }) },
+  { id: "document.rotateLeft", label: "Rotate Counterclockwise", keys: "mod+shift+-", ready: hasDoc, run: () => void changePages({ kind: "rotate", pages: [activePage(get())], degrees: -90 }) },
+  { id: "document.properties", label: "Document Properties", keys: "mod+d", ready: hasDoc, run: () => set({ dialog: { kind: "document" } }) },
+  later("document.setup", "Page Setup…"),
+  { id: "document.rotate", label: "Rotate Pages…", keys: "mod+shift+r", ready: hasDoc, run: pagesDialog("rotate") },
+  { id: "document.insertBlank", label: "Blank Pages…", ready: hasDoc, run: () => set({ dialog: { kind: "insert" } }) },
+  { id: "document.extract", label: "Extract Pages…", keys: "mod+shift+x", ready: hasDoc, run: pagesDialog("extract") },
+  later("document.split", "Split Document…"),
+  later("document.replace", "Replace Pages…", "mod+shift+y"),
+  { id: "document.delete", label: "Delete Pages…", keys: "mod+shift+d", ready: (s) => (activeDoc(s)?.pages.length ?? 0) > 1, run: pagesDialog("delete") },
+  later("document.crop", "Crop Pages…", "shift+alt+o"),
+  later("document.number", "Number Pages…"),
+  later("document.labels", "Create Page Labels…"),
+  later("document.headers", "Headers & Footers"),
+  later("document.security", "Security…", "mod+l"),
+  later("document.compare", "Compare Documents…"),
+  later("document.overlay", "Overlay Pages…"),
+  later("document.ocr", "OCR…", "mod+shift+o"),
+  later("document.script", "Script…"),
+  later("document.translate", "Translate Markups…"),
+  later("document.colors", "Color Processing"),
+  later("document.reduce", "Reduce File Size…"),
+  later("document.repair", "Repair PDF…"),
+  later("document.archive", "Archive as PDF/A…"),
+  { id: "document.flatten", label: "Flatten…", keys: "mod+shift+m", ready: (s) => !!activeDoc(s)?.present.markups.length, run: pagesDialog("flatten") },
+  later("document.unflatten", "Unflatten", "mod+shift+u"),
+  { id: "tools.typewriter", label: "Typewriter", keys: "w", ready: hasDoc, on: (s) => s.tool.kind === "draw" && s.tool.preset?.id === TYPEWRITER, run: () => setTool({ kind: "draw", markup: "text", preset: typewriter() }) },
+  later("tools.note", "Note", "n"),
+  later("tools.eraser", "Eraser", "shift+e"),
+  later("tools.image", "Image"),
+  later("tools.snapshot", "Snapshot", "g"),
+  later("tools.flag", "Flag", "shift+f"),
+  later("tools.content", "PDF Content"),
+  later("tools.sketch", "Sketch to Scale"),
+  later("tools.form", "Form"),
+  later("tools.signature", "Signature"),
+  later("tools.link", "Hyperlink", "shift+h"),
+  later("tools.attach", "File Attachment", "f"),
+  { id: "tools.reuse", label: "Reuse", on: repeating, run: toggleReuse },
+  { id: "measure.reuse", label: "Reuse", measure: true, on: repeating, run: toggleReuse },
+  later("measure.radius3", "3-Point Radius", undefined, true),
+  later("measure.polygonCutout", "Polygon Cutout", undefined, true),
+  later("measure.ellipseCutout", "Ellipse Cutout", undefined, true),
+  later("measure.fill", "Dynamic Fill", "j", true),
+  { id: "order.front", label: "Bring to Front", ready: hasSelection, run: () => reorder(true) },
+  { id: "order.back", label: "Send to Back", ready: hasSelection, run: () => reorder(false) },
+  ...STAMP_ITEMS.map((item): Command => ({ id: item.id, label: item.text, ready: hasDoc, on: (s) => s.tool.kind === "draw" && s.tool.preset?.id === item.id, run: () => setTool({ kind: "draw", markup: "stamp", preset: item }) })),
+  { id: "toolbars.lock", label: "Lock", on: (s) => s.settings.toolbarsLocked, run: () => setSettings({ toolbarsLocked: !get().settings.toolbarsLocked }) },
+  { id: "toolbars.customize", label: "Customize…", run: () => set({ dialog: { kind: "toolbars" } }) },
   draws("text", "t"),
   draws("highlight", "h"),
   draws("pen", "p"),
@@ -116,7 +187,7 @@ export const COMMANDS: Command[] = [
   draws("area", "shift+alt+a", true),
   draws("perimeter", "shift+alt+p", true),
   draws("diameter", "shift+alt+d", true),
-  draws("radius", "shift+alt+u", true),
+  { ...draws("radius", undefined, true), label: "Center Radius" },
   draws("angle", "shift+alt+g", true),
   draws("volume", "shift+alt+v", true),
   draws("count", "shift+alt+c", true),
@@ -160,22 +231,63 @@ const SYMBOLS: Record<string, string> = mac
 export const keysText = (keys: string) => keys.split("+").map((part) => SYMBOLS[part] ?? (part.length === 1 ? part.toUpperCase() : part)).join(mac ? "" : "+");
 
 
-export const TOOLBAR: string[][] = [
-  ["file.open", "file.save"],
-  ["document.extract"],
-  ["draw.text", "draw.highlight", "draw.pen", "draw.cloudplus", "draw.cloud", "draw.callout", "draw.stamp"],
-  ["draw.line", "draw.arrow", "draw.arc", "draw.polyline", "draw.dimension", "draw.rectangle", "draw.ellipse", "draw.polygon"],
-  ["measure.scale", "measure.calibrate", "|", "draw.length", "draw.polylength", "draw.area", "draw.perimeter", "draw.diameter", "draw.angle", "draw.radius", "draw.volume", "draw.count"],
-];
+export const TOOLBARS: Record<string, string[]> = {
+  Advanced: ["document.flatten", "tools.link", "tools.attach"],
+  "Advanced Text": [],
+  Alignment: [],
+  Appearance: [],
+  "Control Point": [],
+  "Digital Signature": [],
+  Document: ["document.insertBlank", "document.extract", "document.delete"],
+  "Document Management": [],
+  Edit: ["edit.undo", "edit.redo", "edit.cut", "edit.copy", "edit.paste", "edit.delete"],
+  File: ["file.new", "file.open", "file.save", "file.print", "file.email", "file.notebook"],
+  Font: [],
+  Form: [],
+  "Line Style": [],
+  Links: [],
+  Measure: ["measure.reuse", "measure.scale", "|", "draw.length", "draw.polylength", "draw.area", "draw.perimeter", "draw.diameter", "draw.angle", "draw.radius", "draw.volume", "draw.count", "|", "measure.polygonCutout", "measure.ellipseCutout", "measure.fill"],
+  Order: ["order.front", "order.back"],
+  Redaction: [],
+  Rotation: ["document.rotateLeft", "document.rotateRight"],
+  Shapes: ["draw.line", "draw.arrow", "draw.arc", "draw.polyline", "draw.dimension", "draw.rectangle", "draw.ellipse", "draw.polygon"],
+  Sketch: [],
+  Text: ["draw.text", "draw.highlight", "draw.pen", "draw.cloudplus", "draw.cloud", "draw.callout", "draw.stamp", "tools.image", "tools.snapshot"],
+  Zoom: ["view.zoomIn", "view.zoomOut", "view.fitPage", "view.fitWidth"],
+};
 
-export type MenuEntry = string | [string, string[]];
+for (const [name, ids] of Object.entries(TOOLBARS)) {
+  COMMANDS.push({
+    id: `toolbar.${name}`,
+    label: name,
+    later: !ids.length,
+    ready: () => ids.length > 0,
+    on: (s) => s.settings.toolbars.includes(name),
+    run: () => {
+      const { toolbars } = get().settings;
+      setSettings({ toolbars: toolbars.includes(name) ? toolbars.filter((n) => n !== name) : [...toolbars, name] });
+    },
+  });
+}
+
+export const TOOLBAR_MENU = [...Object.keys(TOOLBARS).map((name) => `toolbar.${name}`), "-", "toolbars.lock", "toolbars.customize"];
+
+export type MenuEntry = string | { label: string; entries: MenuEntry[]; icon?: string };
 export const MENUS: [string, MenuEntry[]][] = [
-  ["Blueprint", ["help.author", "help.shortcuts"]],
-  ["File", ["file.open", "-", "file.save", "file.saveAs", "file.export", "-", "file.close"]],
-  ["Edit", ["edit.undo", "edit.redo", "-", "edit.cut", "edit.copy", "edit.paste", "edit.duplicate", "edit.delete", "-", "edit.selectAll", "edit.find"]],
-  ["View", ["view.zoomIn", "view.zoomOut", "view.fitPage", "view.fitWidth", "-", "view.first", "view.previous", "view.next", "view.last", "view.goto", "view.back", "view.forward", "-", "view.single", "view.splitVertical", "view.splitHorizontal", "-", "view.dim", "view.wheel"]],
-  ["Document", ["document.rotateRight", "document.rotateLeft", "-", "document.extract", "document.delete"]],
-  ["Tools", ["view.pan", "view.select", "view.selectText", "view.zoom", "-", "draw.text", "draw.highlight", "draw.pen", "draw.callout", "draw.cloud", "draw.cloudplus", "draw.stamp", "-", "draw.line", "draw.arrow", "draw.arc", "draw.polyline", "draw.dimension", "draw.rectangle", "draw.ellipse", "draw.polygon", "-", "view.snap", "-", ["Measure", ["measure.calibrate", "measure.scale", "-", "draw.length", "draw.polylength", "draw.area", "draw.perimeter", "draw.diameter", "draw.radius", "draw.angle", "draw.volume", "draw.count"]]]],
+  ["Blueprint", ["help.author", "toolbars.customize", "help.shortcuts"]],
+  ["File", ["file.new", "file.open", "-", "file.save", "file.saveAs", "file.export", "-", "file.print", "file.email", "-", "file.close"]],
+  ["Edit", ["edit.undo", "edit.redo", "-", "edit.cut", "edit.copy", "edit.paste", "edit.duplicate", "edit.delete", "-", "order.front", "order.back", "-", "edit.selectAll", "edit.find"]],
+  ["View", ["view.pan", "view.select", "view.selectText", "view.zoom", "-", "view.zoomIn", "view.zoomOut", "view.fitPage", "view.fitWidth", "-", "view.first", "view.previous", "view.next", "view.last", "view.goto", "view.back", "view.forward", "-", "view.single", "view.splitVertical", "view.splitHorizontal", "-", "view.dim", "view.wheel", "view.snap"]],
+  ["Document", [
+    "document.properties", "-", "document.setup", "document.rotate", { label: "Insert", entries: ["document.insertBlank"] }, "document.extract", "document.split", "document.replace", "document.delete", "document.crop", "document.number", "document.labels", "-",
+    "document.headers", "document.security", "-", "document.compare", "document.overlay", "-", "document.ocr", "-", "document.script", "-", "document.translate", "document.colors", "-", "document.reduce", "document.repair", "document.archive", "-", "document.flatten", "document.unflatten",
+  ]],
+  ["Tools", [
+    { label: "Markup", entries: ["draw.text", "tools.typewriter", "tools.note", "draw.callout", "-", "draw.pen", "draw.highlight", "tools.eraser", "-", "draw.line", "draw.arrow", "draw.arc", "draw.polyline", "draw.dimension", "-", "draw.rectangle", "draw.ellipse", "draw.polygon", "-", "draw.cloud", "draw.cloudplus", "-", "tools.image", "-", "tools.flag", "-", "tools.content"] },
+    { label: "Stamp", icon: "tools.stamps", entries: STAMP_ITEMS.map((item) => item.id) },
+    { label: "Measure", entries: ["measure.scale", "-", "draw.length", "draw.polylength", "draw.area", "draw.perimeter", "draw.diameter", "draw.radius", "measure.radius3", "draw.angle", "draw.volume", "-", "measure.polygonCutout", "measure.ellipseCutout", "-", "draw.count", "-", "measure.fill"] },
+    "tools.sketch", "tools.form", "tools.signature", "-", "tools.link", "tools.attach", "-", { label: "Toolbars", entries: TOOLBAR_MENU }, "-", "tools.reuse",
+  ]],
   ["Window", ["panel.files", "panel.thumbnails", "panel.bookmarks", "panel.chest", "-", "panel.properties", "panel.measurements", "panel.search", "-", "panel.list"]],
   ["Help", ["help.shortcuts"]],
 ];

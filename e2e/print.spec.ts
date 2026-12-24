@@ -10,18 +10,18 @@ const area = (dpi: number, width: number, height: number): PrintArea => ({ dpiX:
 const areas = (dpi: number, [short, long]: [number, number]) => ({ portrait: area(dpi, short, long), landscape: area(dpi, long, short) });
 const PAPERS = [{ id: 1, name: "Letter", width: 612, height: 792 }, { id: 17, name: "Tabloid", width: 792, height: 1224 }];
 
-async function pretendPrinter(page: Page, { repeat = 1, jpeg = false, slow = 0 } = {}) {
+async function pretendPrinter(page: Page, { repeat = 1, jpeg = false, slow = 0, dpi = 600 } = {}) {
   const seen = { jobs: [] as Record<string, unknown>[], sheets: [] as Sheet[], finished: false, cancelled: false };
   await page.route("**/__bridge", async (route) => {
     const { command, args } = route.request().postDataJSON() as { command: string; args: { paper: number | null; job: Record<string, unknown>; step: string; landscape: boolean } };
-    const describe = (paper: number | null) => ({ papers: PAPERS, paper: paper ?? 1, color: true, canColor: true, canDuplex: true, sides: "one", copies: 1, areas: areas(600, paper === 17 ? [11, 17] : [8.5, 11]) });
+    const describe = (paper: number | null) => ({ papers: PAPERS, paper: paper ?? 1, color: true, canColor: true, canDuplex: true, sides: "one", copies: 1, areas: areas(dpi, paper === 17 ? [11, 17] : [8.5, 11]) });
     const answers: Record<string, () => unknown> = {
       printers: () => [{ name: "Front Office", preferred: false }, { name: "Plan Room", preferred: true }],
       printer: () => describe(args.paper),
       printer_properties: () => ({ ...describe(17), sides: "long", copies: 3 }),
       start_print: () => {
         seen.jobs.push(args.job);
-        return { repeat, jpeg, areas: areas(600, args.job.paper === 17 ? [11, 17] : [8.5, 11]) };
+        return { repeat, jpeg, areas: areas(dpi, args.job.paper === 17 ? [11, 17] : [8.5, 11]) };
       },
       print_step: () => {
         if (args.step === "begin") seen.sheets.push({ landscape: args.landscape, strips: [], ended: false });
@@ -94,7 +94,7 @@ const print = (page: Page) => page.getByRole("button", { name: "Print", exact: t
 
 test("printing sends the chosen pages with unsaved markups", async ({ page }, info) => {
   await openCopy(page, "small", info.outputPath(".").replace(/\/\.$/, ""));
-  const seen = await pretendPrinter(page);
+  const seen = await pretendPrinter(page, { dpi: 300 });
   await page.locator(".tool-bar").getByRole("button", { name: /^Rectangle/ }).first().click();
   await dragOn(page, [0.3, 0.3], [0.5, 0.5]);
   await openPrint(page);
@@ -108,7 +108,7 @@ test("printing sends the chosen pages with unsaved markups", async ({ page }, in
   await print(page);
   await expect(page.locator(".notice")).toHaveText("Sent to Plan Room.", { timeout: 20_000 });
   expect(seen.jobs).toEqual([{ printer: "Plan Room", title: "small.pdf", paper: 17, copies: 1, collate: true, sides: "one", color: true }]);
-  expect(seen.sheets.map((sheet) => [sheet.landscape, sheet.ended, sheet.strips[0]!.strip.ink])).toEqual([[true, true, "color"], [false, true, "mono"]]);
+  expect(seen.sheets.map((sheet) => [sheet.landscape, sheet.ended, sheet.strips[0]!.strip.ink])).toEqual([[true, true, "color"], [false, true, "gray"]]);
   expect(seen.finished).toBe(true);
   const first = await onPaper(page, seen.sheets[0]!, info.outputPath("sheet1.png"));
   expect(first.red).toBeGreaterThan(1000);
@@ -130,7 +130,7 @@ test("markups can be left off, and copies the printer can't make are repeated", 
   await expect(page.getByRole("button", { name: "Print", exact: true })).toBeEnabled();
   await print(page);
   await expect(page.locator(".notice")).toHaveText("Sent to Plan Room.", { timeout: 20_000 });
-  expect(seen.sheets).toHaveLength(4);
+  expect(seen.sheets.map((sheet) => sheet.strips[0]!.strip.ink)).toEqual(["mono", "mono", "mono", "mono"]);
   expect((await onPaper(page, seen.sheets[0]!, info.outputPath("clean.png"))).red).toBe(0);
   await openPrint(page);
   await page.getByLabel("Page range").fill("1");

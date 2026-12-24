@@ -10,6 +10,7 @@
         "minHeight": 640,
         "backgroundColor": "#1b1b1b",
         "theme": "Dark",
+        "maximized": true,
         "decorations": false,
         "shadow": true
       }

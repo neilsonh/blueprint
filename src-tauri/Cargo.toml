@@ -12,10 +12,6 @@ path = "src/lib.rs"
 name = "blueprint"
 path = "src/main.rs"
 
-[[bin]]
-name = "bridge"
-path = "src/bin/bridge.rs"
-
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 

@@ -3,7 +3,7 @@ import { createInterface } from "node:readline";
 import react from "@vitejs/plugin-react";
 import { defineConfig, type Plugin } from "vitest/config";
 
-const BRIDGE = "src-tauri/target/debug/bridge";
+const BRIDGE = "src-tauri/target/debug/examples/bridge";
 
 function bridge(): Plugin {
   let child: ChildProcessWithoutNullStreams | null = null;

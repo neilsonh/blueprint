@@ -8,7 +8,6 @@
 Open a drawing set. Measure it. Mark it up. Free and open source.
 
 <a href="https://github.com/neilsonh/blueprint/releases/latest/download/Blueprint-Windows.exe"><img src="docs/images/download-windows.svg" alt="Download for Windows"></a>
-<a href="https://github.com/neilsonh/blueprint/releases/latest/download/Blueprint-Mac.dmg"><img src="docs/images/download-mac.svg" alt="Download for Mac"></a>
 
 <img src="docs/images/demo.webp" alt="Flipping through a drawing set, measuring a room, clouding a note and jumping to a search result">
 
@@ -36,8 +35,7 @@ No account. No upload. Blueprint opens the PDF on your computer and that is it.
 
 Your computer may warn you that it doesn't recognize the app.
 
-- **Windows:** click **More info**, then **Run anyway**.
-- **Mac:** open System Settings, go to **Privacy & Security**, and click **Open Anyway**.
+Click **More info**, then **Run anyway**.
 
 ## Build it yourself
 

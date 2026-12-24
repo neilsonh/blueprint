@@ -295,6 +295,9 @@ textarea.inline-editor:focus-visible { outline: none; }
 .bottom-bar { height: 30px; flex: none; background: var(--bar); border-top: 1px solid var(--line); display: flex; align-items: center; padding: 0 8px; gap: 8px; overflow: hidden; }
 .bar-side { flex: 1 0 0; min-width: max-content; display: flex; align-items: center; gap: 1px; }
 .bar-side.end { justify-content: flex-end; }
+.center { container-type: inline-size; }
+@container (max-width: 800px) { .bar-side:not(.end) { display: none; } }
+@container (max-width: 640px) { .bar-side.end { display: none; } }
 .bar-middle { flex: 0 1 auto; min-width: 0; display: flex; align-items: center; gap: 1px; }
 .bar-button { height: 24px; }
 .bar-text { padding: 0 8px; white-space: nowrap; font-variant-numeric: tabular-nums; }

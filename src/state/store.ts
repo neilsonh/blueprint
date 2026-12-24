@@ -41,7 +41,7 @@ export type ChestItem = { id: string; kind: MarkupKind; subject: string; text: s
 export type LeftPanel = "files" | "thumbnails" | "bookmarks" | "chest";
 export type RightPanel = "properties" | "measurements" | "search";
 export type PageDialog = "rotate" | "extract" | "delete" | "flatten";
-export type Dialog = { kind: "scale"; distance: number | null; pages?: number[] } | { kind: "unsaved"; docIds: number[]; quitting: boolean } | { kind: "shortcuts" } | { kind: "goto" } | { kind: "author" } | { kind: "pages"; op: PageDialog; pages?: number[] } | { kind: "ocr"; pages?: number[] } | { kind: "labels"; plan: LabelPlan } | { kind: "region"; plan: LabelPlan } | { kind: "rename"; page: number } | { kind: "insert"; after?: number } | { kind: "new" } | { kind: "document" } | { kind: "toolbars" };
+export type Dialog = { kind: "scale"; distance: number | null; pages?: number[] } | { kind: "unsaved"; docIds: number[]; quitting: boolean } | { kind: "shortcuts" } | { kind: "goto" } | { kind: "author" } | { kind: "pages"; op: PageDialog; pages?: number[] } | { kind: "ocr"; pages?: number[] } | { kind: "print"; pages?: number[] } | { kind: "labels"; plan: LabelPlan } | { kind: "region"; plan: LabelPlan } | { kind: "rename"; page: number } | { kind: "insert"; after?: number } | { kind: "new" } | { kind: "document" } | { kind: "toolbars" };
 
 export type Settings = {
   author: string;

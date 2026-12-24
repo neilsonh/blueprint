@@ -1,9 +1,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use blueprint_core::model::{DocumentInfo, Edits, Handle, PageOp};
+use blueprint_core::print::{Band, Job, Printer, PrinterName, Printing, Started, Step};
 use blueprint_core::session::Session;
 use std::sync::Mutex;
-use tauri::ipc::Response;
+use tauri::ipc::{InvokeBody, Request, Response};
 use tauri::{Emitter, Manager, RunEvent, State};
 
 #[derive(Default)]
@@ -52,6 +53,59 @@ fn copy_pages(session: State<Session>, id: u32, edits: Edits, pages: Vec<u32>) -
 }
 
 #[tauri::command(async)]
+fn printable(session: State<Session>, id: u32, edits: Edits, markups: bool) -> Outcome<Response> {
+    session.printable(id, &edits, markups).map(Response::new)
+}
+
+#[tauri::command(async)]
+fn printers(printing: State<Printing>) -> Outcome<Vec<PrinterName>> {
+    printing.printers()
+}
+
+#[tauri::command(async)]
+fn printer(printing: State<Printing>, name: String, paper: Option<i16>) -> Outcome<Printer> {
+    printing.printer(&name, paper)
+}
+
+#[tauri::command(async)]
+fn printer_properties(window: tauri::WebviewWindow, printing: State<Printing>, name: String, paper: Option<i16>) -> Outcome<Printer> {
+    #[cfg(windows)]
+    let handle = window.hwnd().map_err(|error| error.to_string())?.0 as isize;
+    #[cfg(not(windows))]
+    let handle = {
+        let _ = window;
+        0
+    };
+    printing.properties(&name, paper, handle)
+}
+
+#[tauri::command(async)]
+fn start_print(printing: State<Printing>, job: Job) -> Outcome<Started> {
+    printing.start(job)
+}
+
+#[tauri::command(async)]
+fn print_step(printing: State<Printing>, step: String, landscape: Option<bool>) -> Outcome<()> {
+    printing.step(match step.as_str() {
+        "begin" => Step::Begin { landscape: landscape.unwrap_or(false) },
+        "end" => Step::End,
+        _ => Step::Finish,
+    })
+}
+
+#[tauri::command(async)]
+fn print_strip(printing: State<Printing>, request: Request) -> Outcome<()> {
+    let band: Band = request.headers().get("strip").and_then(|text| serde_json::from_slice(text.as_bytes()).ok()).ok_or("A page strip arrived damaged.")?;
+    let InvokeBody::Raw(bits) = request.body() else { return Err("A page strip arrived damaged.".into()) };
+    printing.step(Step::Draw(band, bits.clone()))
+}
+
+#[tauri::command(async)]
+fn cancel_print(printing: State<Printing>) {
+    printing.cancel();
+}
+
+#[tauri::command(async)]
 fn create(session: State<Session>, path: String, width: f64, height: f64, count: u32) -> Outcome<()> {
     session.create(&path, width, height, count)
 }
@@ -76,8 +130,9 @@ fn main() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(Session::default())
+        .manage(Printing::default())
         .manage(Requested(Mutex::new(launched)))
-        .invoke_handler(tauri::generate_handler![open, bytes, inspect, close, save, change_pages, copy_pages, extract, create, user, write_text, requested])
+        .invoke_handler(tauri::generate_handler![open, bytes, inspect, close, save, change_pages, copy_pages, extract, printable, printers, printer, printer_properties, start_print, print_step, print_strip, cancel_print, create, user, write_text, requested])
         .build(tauri::generate_context!())
         .expect("Blueprint could not start");
     app.run(|handle, event| {

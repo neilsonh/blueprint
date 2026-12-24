@@ -257,6 +257,23 @@ impl Slot {
     }
 }
 
+pub fn without_markups(document: &mut Document) {
+    let pages: Vec<ObjectId> = document.page_iter().collect();
+    for page in pages {
+        let notes = document.get_dictionary(page).ok().and_then(|dict| dict.get_deref(b"Annots", document).ok()).and_then(|notes| notes.as_array().ok()).cloned().unwrap_or_default();
+        let fields: Vec<Object> = notes
+            .into_iter()
+            .filter(|note| {
+                let dict = document.dereference(note).ok().and_then(|(_, note)| note.as_dict().ok());
+                dict.and_then(|dict| dict.get_deref(b"Subtype", document).ok()).and_then(|kind| kind.as_name().ok()) == Some(b"Widget")
+            })
+            .collect();
+        if let Ok(dict) = document.get_dictionary_mut(page) {
+            dict.set("Annots", fields);
+        }
+    }
+}
+
 pub fn insert_blank(doc: &mut Document, after: u32, width: f64, height: f64, count: u32) -> Result<(), String> {
     let slot = Slot::find(doc, after)?;
     let made = (0..count).map(|_| doc.add_object(blank(slot.parent, width, height)).into()).collect();

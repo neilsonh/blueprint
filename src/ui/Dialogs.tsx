@@ -10,11 +10,12 @@ import { activeDoc, activePage, DEFAULT_TOOLBARS, get, set, setSettings, useSlic
 import { setTool } from "../state/tools";
 import { jumpTo } from "./Bars";
 import { ICONS } from "./glyphs";
+import { PrintDialog } from "./PrintDialog";
 import { NumberField } from "./StyleControls";
 
 const close = () => set({ dialog: null });
 
-function Shell({ title, children, wide }: { title: string; children: React.ReactNode; wide?: boolean }) {
+export function Shell({ title, children, wide }: { title: string; children: React.ReactNode; wide?: boolean }) {
   return (
     <Dialog.Root open onOpenChange={(open) => !open && close()}>
       <Dialog.Portal>
@@ -166,7 +167,7 @@ const TURNS_BY: [number, string][] = [[90, "Clockwise 90°"], [-90, "Countercloc
 
 type Which = "selected" | "current" | "all" | "range";
 
-function usePages(selected: number[] | null | undefined, start: Which) {
+export function usePages(selected: number[] | null | undefined, start: Which) {
   const total = activeDoc(get())?.pages.length ?? 0;
   const current = activePage(get());
   const [which, setWhich] = useState<Which>(selected ? "selected" : start);
@@ -477,6 +478,7 @@ export function Dialogs() {
     case "goto": return <GoToDialog />;
     case "author": return <AuthorDialog />;
     case "pages": return <PagesDialog op={dialog.op} selected={dialog.pages} />;
+    case "print": return <PrintDialog selected={dialog.pages} />;
     case "ocr": return <OcrDialog selected={dialog.pages} />;
     case "labels": return <LabelsDialog plan={dialog.plan} />;
     case "region": return <RegionDialog plan={dialog.plan} />;

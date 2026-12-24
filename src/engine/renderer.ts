@@ -1,4 +1,5 @@
 import type { Rect } from "./geometry";
+import type { Strip } from "./print";
 import { SnapIndex } from "./snapping";
 
 export type RenderJob = {
@@ -11,6 +12,7 @@ export type RenderJob = {
   height: number;
   background: string;
   priority: number;
+  printing?: boolean;
 };
 
 export type PageSize = { width: number; height: number; label: string };
@@ -114,6 +116,37 @@ export function warmUp() {
 }
 
 const takeLane = () => spare.shift() ?? new Lane();
+
+export class PrintSource {
+  private lane = takeLane();
+
+  open(data: ArrayBuffer): Promise<PageSize[]> {
+    window.setTimeout(warmUp, 2000);
+    return this.lane.open(data);
+  }
+
+  picture(page: number, size: PageSize, side: number): Rendering {
+    const scale = side / Math.max(size.width, size.height);
+    return this.lane.render({ page, scale, offsetX: 0, offsetY: 0, width: Math.ceil(size.width * scale), height: Math.ceil(size.height * scale), background: PAPER, priority: PRIORITY.view, printing: true });
+  }
+
+  async ink(page: number, color: boolean, dpi: number): Promise<"mono" | "gray" | "color"> {
+    return this.answered(await this.lane.ask<"mono" | "gray" | "color">("ink", { page, color, dpi }));
+  }
+
+  async strip(page: number, strip: Strip, ink: "mono" | "gray" | "color", jpeg: boolean): Promise<Uint8Array<ArrayBuffer>> {
+    return this.answered(await this.lane.ask<Uint8Array<ArrayBuffer>>("strip", { page, strip, ink, jpeg }));
+  }
+
+  private answered<T>(value: T | null): T {
+    if (value === null) throw new Error("This page couldn't be drawn for the printer.");
+    return value;
+  }
+
+  stop() {
+    this.lane.stop();
+  }
+}
 
 export class PageRenderer {
   private front = takeLane();

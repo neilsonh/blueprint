@@ -194,6 +194,17 @@ impl Session {
         write_safely(Path::new(path), &self.only(id, edits, chosen)?)
     }
 
+    pub fn printable(&self, id: u32, edits: &Edits, markups: bool) -> Outcome<Vec<u8>> {
+        let opened = self.get(id)?;
+        let edited = opened.edited(edits)?;
+        if markups {
+            return Ok(edited);
+        }
+        let mut document = parse(&edited)?;
+        pages::without_markups(&mut document);
+        saved(&mut document)
+    }
+
     pub fn copy_pages(&self, id: u32, edits: &Edits, chosen: &[u32]) -> Outcome<()> {
         let bytes = self.only(id, edits, chosen)?;
         *self.copied.lock().unwrap() = Some(bytes);

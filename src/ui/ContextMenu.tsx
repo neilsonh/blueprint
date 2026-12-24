@@ -61,7 +61,7 @@ export function openPageMenu(x: number, y: number, pages: number[]) {
     "-",
     unbuilt("Export Pages"),
     unbuilt("Email Pages…"),
-    from("file.print", undefined, { label: "Print Pages…", keys: undefined }),
+    from("file.print", () => set({ dialog: { kind: "print", pages } }), { label: "Print Pages…", keys: undefined }),
     "-",
     unbuilt("Repair PDF"),
     from("document.flatten", ask("flatten"), { disabled: !marked }),

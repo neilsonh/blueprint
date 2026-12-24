@@ -4,6 +4,7 @@ import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { open as pickFile, save as pickTarget } from "@tauri-apps/plugin-dialog";
 import type { PagePoint, Rect } from "./engine/geometry";
+import type { Ink, PrintArea } from "./engine/print";
 import type { SheetScale } from "./engine/scale";
 
 export type Matrix = [number, number, number, number, number, number];
@@ -43,6 +44,13 @@ export type DocumentInfo = { pages: PageInfo[]; bookmarks: Bookmark[]; annotatio
 export type Edits = { markups: object[]; removed: number[]; scales: Record<number, SheetScale | null>; labels: string[] | null };
 export type PageOp = { kind: "rotate"; pages: number[]; degrees: number } | { kind: "delete" | "flatten"; pages: number[] } | { kind: "insert"; after: number; width: number; height: number; count: number } | { kind: "paste"; after: number; path: string | null } | { kind: "ocr"; read: { page: number; words: { text: string; rect: Rect }[] }[] };
 
+export type PrintAreas = { portrait: PrintArea; landscape: PrintArea };
+export type Sides = "one" | "long" | "short";
+export type Paper = { id: number; name: string; width: number; height: number };
+export type Printer = { papers: Paper[]; paper: number | null; color: boolean; canColor: boolean; canDuplex: boolean; sides: Sides; copies: number; areas: PrintAreas };
+export type PrintJob = { printer: string; title: string; paper: number | null; copies: number; collate: boolean; sides: Sides; color: boolean };
+export type PrintedStrip = { ink: Ink; columns: number; rows: number; x: number; y: number; width: number; height: number };
+
 export const native = isTauri();
 export const mac = /Mac/.test(navigator.userAgent);
 export const windows = /Windows/.test(navigator.userAgent);
@@ -62,12 +70,28 @@ async function call<T>(command: string, args: object): Promise<T> {
   }
 }
 
+const unpacked = (reply: ArrayBuffer | string) => (typeof reply === "string" ? (Uint8Array.from(atob(reply), (c) => c.charCodeAt(0)).buffer as ArrayBuffer) : reply);
+
+async function sendStrip(strip: PrintedStrip, bits: Uint8Array<ArrayBuffer>): Promise<void> {
+  if (import.meta.env.DEV && !native) return void (await fetch("/__print", { method: "POST", headers: { strip: JSON.stringify(strip) }, body: bits }));
+  try {
+    await invoke("print_strip", bits, { headers: { strip: JSON.stringify(strip) } });
+  } catch (error) {
+    throw new Error(String(error));
+  }
+}
+
 export const backend = {
   open: (path: string) => call<Handle>("open", { path }),
-  bytes: async (id: number): Promise<ArrayBuffer> => {
-    const reply = await call<ArrayBuffer | string>("bytes", { id });
-    return typeof reply === "string" ? (Uint8Array.from(atob(reply), (c) => c.charCodeAt(0)).buffer as ArrayBuffer) : reply;
-  },
+  bytes: async (id: number): Promise<ArrayBuffer> => unpacked(await call<ArrayBuffer | string>("bytes", { id })),
+  printable: async (id: number, edits: Edits, markups: boolean): Promise<ArrayBuffer> => unpacked(await call<ArrayBuffer | string>("printable", { id, edits, markups })),
+  printers: () => call<{ name: string; preferred: boolean }[]>("printers", {}),
+  printer: (name: string, paper: number | null) => call<Printer>("printer", { name, paper }),
+  printerProperties: (name: string, paper: number | null) => call<Printer>("printer_properties", { name, paper }),
+  startPrint: (job: PrintJob) => call<{ repeat: number; jpeg: boolean; areas: PrintAreas }>("start_print", { job }),
+  printStep: (step: { step: "begin"; landscape: boolean } | { step: "end" | "finish" }) => call<void>("print_step", step),
+  printStrip: sendStrip,
+  cancelPrint: () => call<void>("cancel_print", {}),
   inspect: (id: number) => call<DocumentInfo>("inspect", { id }),
   close: (id: number) => call<void>("close", { id }),
   save: (id: number, path: string | null, edits: Edits) => call<Handle>("save", { id, path, edits }),

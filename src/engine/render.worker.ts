@@ -1,11 +1,15 @@
 import { init, type WrappedPdfiumModule } from "@embedpdf/pdfium";
 import wasmUrl from "@embedpdf/pdfium/pdfium.wasm?url";
+import { inkOf, pack, type Strip } from "./print";
 import type { PageChars, PageSize, PdfLink, RenderJob, ToRenderer } from "./renderer";
 
 const scope = self as unknown as { postMessage: (message: unknown, transfer?: Transferable[]) => void };
 
 const FPDF_ANNOT = 0x01;
 const FPDF_REVERSE_BYTE_ORDER = 0x10;
+const FPDF_PRINTING = 0x800;
+const PROBE_SIDE = 2400;
+const JPEG_QUALITY = 0.9;
 const RENDER_TOBECONTINUED = 1;
 const OBJECT_PATH = 2;
 const OBJECT_FORM = 5;
@@ -274,7 +278,7 @@ async function render(module: WrappedPdfiumModule, job: RenderJob, generation: n
     runtime.setValue(pause + 8, 0, "i32");
     module.FPDFBitmap_FillRect(bitmap, 0, 0, job.width, job.height, packColor(job.background));
     deadline = performance.now() + SLICE_MS;
-    let status = module.FPDF_RenderPageBitmap_Start(bitmap, page, Math.round(job.offsetX), Math.round(job.offsetY), Math.round(width * job.scale), Math.round(height * job.scale), 0, FPDF_ANNOT | FPDF_REVERSE_BYTE_ORDER, pause);
+    let status = module.FPDF_RenderPageBitmap_Start(bitmap, page, Math.round(job.offsetX), Math.round(job.offsetY), Math.round(width * job.scale), Math.round(height * job.scale), 0, FPDF_ANNOT | FPDF_REVERSE_BYTE_ORDER | (job.printing ? FPDF_PRINTING : 0), pause);
     while (status === RENDER_TOBECONTINUED) {
       await yieldToMessages();
       if (cancelled.delete(job.id) || generation !== opened) throw new Cancelled();
@@ -294,6 +298,40 @@ async function render(module: WrappedPdfiumModule, job: RenderJob, generation: n
     runtime.wasmExports.free(pause);
     runtime.removeFunction(needToPause);
   }
+}
+
+function printed<T>(module: WrappedPdfiumModule, pageNumber: number, area: Pick<Strip, "fullWidth" | "fullHeight" | "offsetX" | "offsetY" | "columns" | "rows">, use: (pixels: Uint8Array) => T): T {
+  const page = pageHandle(module, pageNumber);
+  const bitmap = module.FPDFBitmap_Create(area.columns, area.rows, 0);
+  if (!bitmap) throw new Error("Could not allocate bitmap");
+  try {
+    module.FPDFBitmap_FillRect(bitmap, 0, 0, area.columns, area.rows, 0xffffffff);
+    module.FPDF_RenderPageBitmap(bitmap, page, -area.offsetX, -area.offsetY, area.fullWidth, area.fullHeight, 0, FPDF_ANNOT | FPDF_REVERSE_BYTE_ORDER | FPDF_PRINTING);
+    const start = module.FPDFBitmap_GetBuffer(bitmap);
+    return use(heapOf(module).subarray(start, start + area.columns * area.rows * 4));
+  } finally {
+    module.FPDFBitmap_Destroy(bitmap);
+  }
+}
+
+function probe(module: WrappedPdfiumModule, page: number, color: boolean, dpi: number) {
+  const handle = pageHandle(module, page);
+  const [width, height] = [module.FPDF_GetPageWidthF(handle), module.FPDF_GetPageHeightF(handle)];
+  const scale = PROBE_SIDE / Math.max(width, height);
+  const [columns, rows] = [Math.max(1, Math.round(width * scale)), Math.max(1, Math.round(height * scale))];
+  return printed(module, page, { fullWidth: columns, fullHeight: rows, offsetX: 0, offsetY: 0, columns, rows }, (pixels) => inkOf(pixels, color, dpi));
+}
+
+async function strip(module: WrappedPdfiumModule, page: number, area: Strip, ink: "mono" | "gray" | "color", jpeg: boolean): Promise<Uint8Array> {
+  if (ink !== "color" || !jpeg) return printed(module, page, area, (pixels) => pack(pixels, area.columns, area.rows, ink, area.offsetY));
+  const picture = printed(module, page, area, (pixels) => {
+    const opaque = new Uint8ClampedArray(pixels);
+    for (let i = 3; i < opaque.length; i += 4) opaque[i] = 255;
+    return new ImageData(opaque, area.columns, area.rows);
+  });
+  const canvas = new OffscreenCanvas(area.columns, area.rows);
+  canvas.getContext("2d")!.putImageData(picture, 0, 0);
+  return new Uint8Array(await (await canvas.convertToBlob({ type: "image/jpeg", quality: JPEG_QUALITY })).arrayBuffer());
 }
 
 const multiply = (m: Matrix, n: Matrix): Matrix => [
@@ -466,7 +504,7 @@ async function exclusive(id: number, work: (module: WrappedPdfiumModule) => Prom
     const module = await pdfium();
     if (!doc) throw new Error("No document");
     const value = await work(module);
-    scope.postMessage({ type: "answer", id, value } satisfies ToRenderer);
+    scope.postMessage({ type: "answer", id, value } satisfies ToRenderer, value instanceof Uint8Array ? [value.buffer] : []);
   } catch {
     scope.postMessage({ type: "answer", id, value: null } satisfies ToRenderer);
   } finally {
@@ -511,6 +549,10 @@ self.onmessage = async (event: MessageEvent) => {
       if (handle) applyHidden(module, message.page, handle);
       return true;
     });
+  } else if (message.type === "ink") {
+    await exclusive(message.id, (module) => probe(module, message.page, message.color, message.dpi));
+  } else if (message.type === "strip") {
+    await exclusive(message.id, (module) => strip(module, message.page, message.strip, message.ink, message.jpeg));
   } else if (message.type === "links") {
     await exclusive(message.id, (module) => readLinks(module, message.page));
   } else if (message.type === "chars") {

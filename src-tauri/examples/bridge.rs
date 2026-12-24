@@ -30,6 +30,7 @@ fn answer(session: &Session, call: &Call) -> Result<Value, String> {
         "change_pages" => value(session.change_pages(id()?, &arg(a, "edits")?, &arg(a, "op")?)?),
         "copy_pages" => value(session.copy_pages(id()?, &arg(a, "edits")?, &arg::<Vec<u32>>(a, "pages")?)?),
         "extract" => value(session.extract(id()?, &arg(a, "edits")?, &arg::<Vec<u32>>(a, "pages")?, &arg::<String>(a, "path")?)?),
+        "printable" => value(STANDARD.encode(session.printable(id()?, &arg(a, "edits")?, arg(a, "markups")?)?)),
         "create" => value(session.create(&arg::<String>(a, "path")?, arg(a, "width")?, arg(a, "height")?, arg(a, "count")?)?),
         "user" => value(session.user()),
         "write_text" => value(session.write_text(&arg::<String>(a, "path")?, &arg::<String>(a, "content")?)?),

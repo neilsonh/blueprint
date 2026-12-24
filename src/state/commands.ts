@@ -74,7 +74,7 @@ export async function exportList() {
 
 export const COMMANDS: Command[] = [
   { id: "file.new", label: "New PDF…", keys: "mod+n", run: () => set({ dialog: { kind: "new" } }) },
-  later("file.print", "Print…", "mod+p"),
+  { id: "file.print", label: "Print…", keys: "mod+p", ready: hasDoc, run: () => set({ dialog: { kind: "print" } }) },
   later("file.email", "Email…"),
   later("file.notebook", "Notebook"),
   { id: "file.open", label: "Open…", keys: "mod+o", run: () => void openDialog() },

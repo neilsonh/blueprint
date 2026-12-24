@@ -1,11 +1,12 @@
 import { Dialog } from "radix-ui";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { calibrated, PRESETS } from "../engine/scale";
 import { parsePages } from "../engine/pages";
 import { formatLength, parseLength } from "../engine/units";
 import { command, COMMANDS, keysText, TOOLBARS } from "../state/commands";
-import { changePages, createPdf, extractPages, setScale, settleUnsaved } from "../state/documents";
-import { activeDoc, activePage, DEFAULT_TOOLBARS, get, set, setSettings, useSlice, useStore, type PageDialog } from "../state/store";
+import { changePages, createPdf, extractPages, setLabels, setScale, settleUnsaved } from "../state/documents";
+import { bookmarkLabels, createLabels, readText, regionLabel, type ReadingJob } from "../state/reading";
+import { activeDoc, activePage, DEFAULT_TOOLBARS, get, set, setSettings, useSlice, useStore, type LabelPlan, type PageDialog } from "../state/store";
 import { setTool } from "../state/tools";
 import { jumpTo } from "./Bars";
 import { ICONS } from "./glyphs";
@@ -27,9 +28,9 @@ function Shell({ title, children, wide }: { title: string; children: React.React
   );
 }
 
-function ScaleDialog({ distance }: { distance: number | null }) {
+function ScaleDialog({ distance, pages }: { distance: number | null; pages?: number[] }) {
   const [length, setLength] = useState("");
-  const [preset, setPreset] = useState(activeDoc(get())?.present.scales[activePage(get())]?.label ?? "");
+  const [preset, setPreset] = useState(activeDoc(get())?.present.scales[pages?.[0] ?? activePage(get())]?.label ?? "");
   const [all, setAll] = useState(false);
   const feet = parseLength(length);
   const chosen = PRESETS.find((p) => p.label === preset) ?? null;
@@ -37,7 +38,7 @@ function ScaleDialog({ distance }: { distance: number | null }) {
   const apply = () => {
     const doc = activeDoc(get());
     if (!scale || !doc) return;
-    setScale(all ? doc.pages.map((_, i) => i + 1) : [activePage(get())], scale);
+    setScale(all ? doc.pages.map((_, i) => i + 1) : (pages ?? [activePage(get())]), scale);
     close();
     if (distance !== null) setTool({ kind: "pan" });
   };
@@ -163,13 +164,36 @@ const PAGE_TITLES: Record<PageDialog, [string, string]> = {
 };
 const TURNS_BY: [number, string][] = [[90, "Clockwise 90°"], [-90, "Counterclockwise 90°"], [180, "180°"]];
 
-function PagesDialog({ op }: { op: PageDialog }) {
+type Which = "selected" | "current" | "all" | "range";
+
+function usePages(selected: number[] | null | undefined, start: Which) {
   const total = activeDoc(get())?.pages.length ?? 0;
   const current = activePage(get());
-  const [which, setWhich] = useState<"current" | "all" | "range">(op === "flatten" ? "all" : "current");
+  const [which, setWhich] = useState<Which>(selected ? "selected" : start);
   const [range, setRange] = useState("");
+  const pages = which === "selected" ? selected! : which === "current" ? [current] : which === "all" ? Array.from({ length: total }, (_, i) => i + 1) : parsePages(range, total);
+  const option = (value: Which, label: string) => <label><input type="radio" name="pages" checked={which === value} onChange={() => setWhich(value)} />{label}</label>;
+  const choices = (all = true) => (
+    <>
+      <div className="choices" role="radiogroup" aria-label="Pages">
+        {selected && option("selected", selected.length === 1 ? `Selected page (${selected[0]})` : `Selected pages (${selected.length})`)}
+        {!selected && option("current", `Current page (${current})`)}
+        {all && option("all", `All pages (${total})`)}
+        <label>
+          <input type="radio" name="pages" checked={which === "range"} onChange={() => setWhich("range")} />
+          Pages
+          <input aria-label="Page range" placeholder="1-3, 5" value={range} onFocus={() => setWhich("range")} onChange={(event) => setRange(event.target.value)} />
+        </label>
+      </div>
+      {which === "range" && range && !pages && <p className="hint">Type page numbers from 1 to {total}, like 1-3, 5.</p>}
+    </>
+  );
+  return { pages, total, choices };
+}
+
+function PagesDialog({ op, selected }: { op: PageDialog; selected?: number[] }) {
+  const { pages, total, choices } = usePages(selected, op === "flatten" ? "all" : "current");
   const [degrees, setDegrees] = useState(90);
-  const pages = which === "current" ? [current] : which === "all" ? Array.from({ length: total }, (_, i) => i + 1) : parsePages(range, total);
   const everything = op === "delete" && pages?.length === total;
   const [title, action] = PAGE_TITLES[op];
   const apply = () => {
@@ -181,16 +205,7 @@ function PagesDialog({ op }: { op: PageDialog }) {
   return (
     <Shell title={title}>
       <form onSubmit={(event) => { event.preventDefault(); apply(); }}>
-        <div className="choices" role="radiogroup" aria-label="Pages">
-          <label><input type="radio" name="pages" checked={which === "current"} onChange={() => setWhich("current")} />Current page ({current})</label>
-          {op !== "delete" && <label><input type="radio" name="pages" checked={which === "all"} onChange={() => setWhich("all")} />All pages ({total})</label>}
-          <label>
-            <input type="radio" name="pages" checked={which === "range"} onChange={() => setWhich("range")} />
-            Pages
-            <input aria-label="Page range" placeholder="1-3, 5" value={range} onFocus={() => setWhich("range")} onChange={(event) => setRange(event.target.value)} />
-          </label>
-        </div>
-        {which === "range" && range && !pages && <p className="hint">Type page numbers from 1 to {total}, like 1-3, 5.</p>}
+        {choices(op !== "delete")}
         {everything && <p className="hint">A PDF needs at least one page left.</p>}
         {op === "rotate" && (
           <label className="field spaced">
@@ -207,9 +222,132 @@ function PagesDialog({ op }: { op: PageDialog }) {
   );
 }
 
-function InsertDialog() {
+function OcrDialog({ selected }: { selected?: number[] }) {
+  const { pages, choices } = usePages(selected, "all");
+  const [skip, setSkip] = useState(true);
+  const [reading, setReading] = useState<{ done: number; total: number } | null>(null);
+  const [failed, setFailed] = useState(false);
+  const job = useRef<ReadingJob | null>(null);
+  useEffect(() => () => job.current?.cancel(), []);
+  const start = () => {
+    if (!pages) return;
+    setFailed(false);
+    set({ notice: null });
+    setReading({ done: 0, total: pages.length });
+    const mine = readText(pages, skip, (done) => setReading({ done, total: pages.length }));
+    job.current = mine;
+    mine.done.then(() => get().dialog?.kind === "ocr" && close(), () => { setReading(null); setFailed(true); });
+  };
+  return (
+    <Shell title="OCR">
+      <form onSubmit={(event) => { event.preventDefault(); start(); }}>
+        {reading ? (
+          <div className="progress" role="status">
+            Reading page {Math.min(reading.done + 1, reading.total)} of {reading.total}
+            <progress aria-label="Pages read" value={reading.done} max={reading.total} />
+          </div>
+        ) : (
+          <>
+            {choices()}
+            <label className="check"><input type="checkbox" checked={skip} onChange={(event) => setSkip(event.target.checked)} />Skip pages that already have text</label>
+            <p className="hint">Reads scanned pages so you can search, select and copy their text. English only.</p>
+            {failed && <p className="hint">The text couldn't be read. Nothing was changed.</p>}
+          </>
+        )}
+        <Buttons action="Run OCR" ready={!!pages && !reading} />
+      </form>
+    </Shell>
+  );
+}
+
+function LabelsDialog({ plan }: { plan: LabelPlan }) {
   const doc = activeDoc(get());
-  const page = activePage(get());
+  const { pages, choices } = usePages(plan.pages, "all");
+  const [from, setFrom] = useState(plan.from);
+  if (!doc) return null;
+  const marks = bookmarkLabels(doc).size;
+  const select = () => {
+    close();
+    setTool({ kind: "region", labels: { ...plan, from: "region", regions: [], pattern: "" } });
+  };
+  const ready = !!pages && (from === "bookmarks" ? marks > 0 : plan.regions.length > 0);
+  return (
+    <Shell title="Create Page Labels">
+      <form onSubmit={(event) => { event.preventDefault(); if (!pages || !ready) return; close(); void createLabels({ ...plan, from }, pages); }}>
+        <fieldset className="group">
+          <legend>Options</legend>
+          <div className="choices" role="radiogroup" aria-label="Options">
+            <label><input type="radio" name="from" disabled={!marks} checked={from === "bookmarks"} onChange={() => setFrom("bookmarks")} />Bookmarks{!marks && " (this PDF has none)"}</label>
+            <label>
+              <input type="radio" name="from" checked={from === "region"} onChange={() => setFrom("region")} />
+              Page Region
+              <button type="button" className="button outlined" onClick={select}>Select</button>
+              {plan.regions.length > 0 && <span className="muted">{plan.pattern}</span>}
+            </label>
+          </div>
+          {from === "region" && !plan.regions.length && <p className="hint">Click Select, then draw a box around the sheet number or name.</p>}
+        </fieldset>
+        <fieldset className="group">
+          <legend>Page Range</legend>
+          {choices()}
+        </fieldset>
+        <Buttons action="OK" ready={ready} />
+      </form>
+    </Shell>
+  );
+}
+
+function RegionDialog({ plan }: { plan: LabelPlan }) {
+  const [pattern, setPattern] = useState(plan.pattern);
+  const [preview, setPreview] = useState<string | null>(null);
+  useEffect(() => {
+    const doc = activeDoc(get());
+    let live = true;
+    if (doc) void regionLabel(doc, activePage(get()), plan.regions, pattern).then((text) => live && setPreview(text));
+    return () => void (live = false);
+  }, [pattern, plan]);
+  const back = (next: LabelPlan) => set({ dialog: { kind: "labels", plan: next } });
+  return (
+    <Shell title="AutoMark">
+      <form onSubmit={(event) => { event.preventDefault(); back({ ...plan, pattern }); }}>
+        <label className="field">
+          <span>Selection</span>
+          <input autoFocus value={pattern} onChange={(event) => setPattern(event.target.value)} />
+        </label>
+        <div className="field">
+          <span>Preview</span>
+          <output>{preview ?? ""}</output>
+        </div>
+        {preview === "" && <p className="hint">There's no text in that box on this page. If it's a scan, run OCR first.</p>}
+        <div className="dialog-buttons">
+          <button type="button" className="button" onClick={() => { close(); setTool({ kind: "region", labels: { ...plan, pattern } }); }}>Add</button>
+          <span className="spacer" />
+          <button type="button" className="button" onClick={() => back({ ...plan, regions: [], pattern: "" })}>Cancel</button>
+          <button className="button primary" disabled={!pattern.trim()}>OK</button>
+        </div>
+      </form>
+    </Shell>
+  );
+}
+
+function RenameDialog({ page }: { page: number }) {
+  const [name, setName] = useState(activeDoc(get())?.pages[page - 1]?.label ?? "");
+  return (
+    <Shell title="Rename Page Label">
+      <form onSubmit={(event) => { event.preventDefault(); close(); setLabels(new Map([[page, name.trim()]])); }}>
+        <label className="field">
+          <span>Page {page}</span>
+          <input autoFocus value={name} onFocus={(event) => event.target.select()} onChange={(event) => setName(event.target.value)} />
+        </label>
+        <Buttons action="OK" ready={!!name.trim()} />
+      </form>
+    </Shell>
+  );
+}
+
+function InsertDialog({ start }: { start?: number }) {
+  const doc = activeDoc(get());
+  const page = start ?? activePage(get());
   const [after, setAfter] = useState(page);
   const [count, setCount] = useState(1);
   if (!doc) return null;
@@ -334,12 +472,16 @@ export function Dialogs() {
   const dialog = useStore((s) => s.dialog);
   switch (dialog?.kind) {
     case undefined: return null;
-    case "scale": return <ScaleDialog distance={dialog.distance} />;
+    case "scale": return <ScaleDialog distance={dialog.distance} pages={dialog.pages} />;
     case "unsaved": return <UnsavedDialog {...dialog} />;
     case "goto": return <GoToDialog />;
     case "author": return <AuthorDialog />;
-    case "pages": return <PagesDialog op={dialog.op} />;
-    case "insert": return <InsertDialog />;
+    case "pages": return <PagesDialog op={dialog.op} selected={dialog.pages} />;
+    case "ocr": return <OcrDialog selected={dialog.pages} />;
+    case "labels": return <LabelsDialog plan={dialog.plan} />;
+    case "region": return <RegionDialog plan={dialog.plan} />;
+    case "rename": return <RenameDialog page={dialog.page} />;
+    case "insert": return <InsertDialog start={dialog.after} />;
     case "new": return <NewDialog />;
     case "document": return <DocumentDialog />;
     case "toolbars": return <ToolbarsDialog />;

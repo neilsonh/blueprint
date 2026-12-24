@@ -7,11 +7,11 @@ import { paintMarkup } from "../markup/paint";
 import { createMarkup, LABELS } from "../markup/types";
 import { readCamera, readView, watchCamera } from "../state/cameras";
 import { runCommand, STAMP_ITEMS } from "../state/commands";
-import { changePages, extractPages, goToPage, openPath } from "../state/documents";
+import { goToPage, openPath } from "../state/documents";
 import { activeDoc, activePage, get, setSettings, useSlice, useStore, type ChestItem, type Doc, type LeftPanel } from "../state/store";
 import { setTool, stampBox } from "../state/tools";
 import { fileName, ListToggle } from "./Bars";
-import { showMenu } from "./ContextMenu";
+import { openPageMenu, showMenu } from "./ContextMenu";
 import { Bookmarks as BookmarksIcon, Chest, Files as FilesIcon, PeakIcon, Thumbs, type Glyph } from "./glyphs";
 
 const PANELS: [LeftPanel, string, Glyph][] = [
@@ -199,16 +199,7 @@ function Thumbnails({ doc }: { doc: Doc }) {
     event.preventDefault();
     const pages = chosen.includes(target) ? [...chosen].sort((a, b) => a - b) : [target];
     if (!chosen.includes(target)) setChosen([]);
-    const noun = pages.length === 1 ? "Page" : `${pages.length} Pages`;
-    showMenu(event.clientX, event.clientY, [
-      { label: "Go to Page", run: () => goToPage(target) },
-      "-",
-      { label: `Rotate ${noun} Clockwise`, run: () => void changePages({ kind: "rotate", pages, degrees: 90 }) },
-      { label: `Rotate ${noun} Counterclockwise`, run: () => void changePages({ kind: "rotate", pages, degrees: -90 }) },
-      "-",
-      { label: `Extract ${noun}…`, run: () => void extractPages(pages) },
-      { label: `Delete ${noun}`, run: () => void changePages({ kind: "delete", pages }), disabled: pages.length >= doc.pages.length },
-    ]);
+    openPageMenu(event.clientX, event.clientY, pages);
   };
   return (
     <>

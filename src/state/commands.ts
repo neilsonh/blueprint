@@ -2,7 +2,7 @@ import { chooseTarget, backend, mac } from "../bridge";
 import { formatQuantity, quantityOf } from "../markup/measure";
 import { defaultStyle, LABELS, MEASURES, type MarkupKind } from "../markup/types";
 import { copy, cut, duplicate, paste, selectAll } from "./clipboard";
-import { changePages, closeDoc, goToPage, nextKey, openDialog, putMarkups, redo, record, removeMarkups, saveDoc, setSplit, travel, undo } from "./documents";
+import { changePages, closeDoc, goToPage, insertPages, nextKey, openDialog, putMarkups, redo, record, removeMarkups, saveDoc, setSplit, travel, undo } from "./documents";
 import { activeDoc, activePage, fail, get, isDirty, scaleOf, selected, set, setSettings, type ChestItem, type PageDialog, type State } from "./store";
 import { setTool, STAMPS } from "./tools";
 
@@ -22,6 +22,10 @@ export const STAMP_ITEMS = STAMPS.map(stampItem);
 
 const later = (id: string, label: string, keys?: string, measure = false): Command => ({ id, label, keys, measure, later: true, ready: () => false, run: () => {} });
 const pagesDialog = (op: PageDialog) => () => set({ dialog: { kind: "pages", op } });
+export function openLabels(pages: number[] | null = null) {
+  const current = doc();
+  if (current) set({ dialog: { kind: "labels", plan: { from: current.bookmarks.some((mark) => mark.page) ? "bookmarks" : "region", regions: [], pattern: "", pages } } });
+}
 const repeating = (s: State) => s.reuse || s.sticky || (s.tool.kind === "draw" && MEASURES.has(s.tool.markup));
 const toggleReuse = () => set((s) => ({ reuse: !s.reuse, sticky: false }));
 
@@ -121,19 +125,20 @@ export const COMMANDS: Command[] = [
   { id: "document.properties", label: "Document Properties", keys: "mod+d", ready: hasDoc, run: () => set({ dialog: { kind: "document" } }) },
   later("document.setup", "Page Setup…"),
   { id: "document.rotate", label: "Rotate Pages…", keys: "mod+shift+r", ready: hasDoc, run: pagesDialog("rotate") },
-  { id: "document.insertBlank", label: "Blank Pages…", ready: hasDoc, run: () => set({ dialog: { kind: "insert" } }) },
+  { id: "document.insertBlank", label: "Blank Pages…", keys: "mod+shift+n", ready: hasDoc, run: () => set({ dialog: { kind: "insert" } }) },
+  { id: "document.insertPages", label: "Pages…", keys: "mod+shift+i", ready: hasDoc, run: () => void insertPages(activePage(get())) },
   { id: "document.extract", label: "Extract Pages…", keys: "mod+shift+x", ready: hasDoc, run: pagesDialog("extract") },
   later("document.split", "Split Document…"),
   later("document.replace", "Replace Pages…", "mod+shift+y"),
   { id: "document.delete", label: "Delete Pages…", keys: "mod+shift+d", ready: (s) => (activeDoc(s)?.pages.length ?? 0) > 1, run: pagesDialog("delete") },
   later("document.crop", "Crop Pages…", "shift+alt+o"),
   later("document.number", "Number Pages…"),
-  later("document.labels", "Create Page Labels…"),
+  { id: "document.labels", label: "Create Page Labels…", ready: hasDoc, run: () => openLabels() },
   later("document.headers", "Headers & Footers"),
   later("document.security", "Security…", "mod+l"),
   later("document.compare", "Compare Documents…"),
   later("document.overlay", "Overlay Pages…"),
-  later("document.ocr", "OCR…", "mod+shift+o"),
+  { id: "document.ocr", label: "OCR…", keys: "mod+shift+o", ready: hasDoc, run: () => set({ dialog: { kind: "ocr" } }) },
   later("document.script", "Script…"),
   later("document.translate", "Translate Markups…"),
   later("document.colors", "Color Processing"),
@@ -279,7 +284,7 @@ export const MENUS: [string, MenuEntry[]][] = [
   ["Edit", ["edit.undo", "edit.redo", "-", "edit.cut", "edit.copy", "edit.paste", "edit.duplicate", "edit.delete", "-", "order.front", "order.back", "-", "edit.selectAll", "edit.find"]],
   ["View", ["view.pan", "view.select", "view.selectText", "view.zoom", "-", "view.zoomIn", "view.zoomOut", "view.fitPage", "view.fitWidth", "-", "view.first", "view.previous", "view.next", "view.last", "view.goto", "view.back", "view.forward", "-", "view.single", "view.splitVertical", "view.splitHorizontal", "-", "view.dim", "view.wheel", "view.snap"]],
   ["Document", [
-    "document.properties", "-", "document.setup", "document.rotate", { label: "Insert", entries: ["document.insertBlank"] }, "document.extract", "document.split", "document.replace", "document.delete", "document.crop", "document.number", "document.labels", "-",
+    "document.properties", "-", "document.setup", "document.rotate", { label: "Insert", entries: ["document.insertBlank", "document.insertPages"] }, "document.extract", "document.split", "document.replace", "document.delete", "document.crop", "document.number", "document.labels", "-",
     "document.headers", "document.security", "-", "document.compare", "document.overlay", "-", "document.ocr", "-", "document.script", "-", "document.translate", "document.colors", "-", "document.reduce", "document.repair", "document.archive", "-", "document.flatten", "document.unflatten",
   ]],
   ["Tools", [

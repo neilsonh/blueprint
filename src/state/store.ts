@@ -4,12 +4,14 @@ import type { Bookmark, DocumentInfo } from "../bridge";
 import type { Camera } from "../engine/camera";
 import type { PagePoint, Rect } from "../engine/geometry";
 import type { PageRenderer, PageSize } from "../engine/renderer";
+import type { Region } from "../engine/regions";
 import type { SheetScale } from "../engine/scale";
 import type { SnapKind } from "../engine/snapping";
 import { defaultStyle, type Markup, type MarkupKind, type MarkupStyle } from "../markup/types";
 
-export type Tool = { kind: "pan" } | { kind: "select" } | { kind: "selectText" } | { kind: "zoom" } | { kind: "calibrate" } | { kind: "draw"; markup: MarkupKind; preset?: ChestItem };
-export type Snapshot = { markups: Markup[]; scales: Record<number, SheetScale | null> };
+export type Tool = { kind: "pan" } | { kind: "select" } | { kind: "selectText" } | { kind: "zoom" } | { kind: "calibrate" } | { kind: "region"; labels: LabelPlan } | { kind: "draw"; markup: MarkupKind; preset?: ChestItem };
+export type Snapshot = { markups: Markup[]; scales: Record<number, SheetScale | null>; labels: string[] | null };
+export type LabelPlan = { from: "bookmarks" | "region"; regions: Region[]; pattern: string; pages: number[] | null };
 export type Place = { page: number; camera: Camera | null };
 export type Fit = "page" | "width" | null;
 
@@ -18,6 +20,7 @@ export type Doc = {
   path: string;
   name: string;
   pages: PageSize[];
+  fileLabels: string[];
   renderer: PageRenderer;
   info: DocumentInfo | null;
   bookmarks: Bookmark[];
@@ -38,7 +41,7 @@ export type ChestItem = { id: string; kind: MarkupKind; subject: string; text: s
 export type LeftPanel = "files" | "thumbnails" | "bookmarks" | "chest";
 export type RightPanel = "properties" | "measurements" | "search";
 export type PageDialog = "rotate" | "extract" | "delete" | "flatten";
-export type Dialog = { kind: "scale"; distance: number | null } | { kind: "unsaved"; docIds: number[]; quitting: boolean } | { kind: "shortcuts" } | { kind: "goto" } | { kind: "author" } | { kind: "pages"; op: PageDialog } | { kind: "insert" } | { kind: "new" } | { kind: "document" } | { kind: "toolbars" };
+export type Dialog = { kind: "scale"; distance: number | null; pages?: number[] } | { kind: "unsaved"; docIds: number[]; quitting: boolean } | { kind: "shortcuts" } | { kind: "goto" } | { kind: "author" } | { kind: "pages"; op: PageDialog; pages?: number[] } | { kind: "ocr"; pages?: number[] } | { kind: "labels"; plan: LabelPlan } | { kind: "region"; plan: LabelPlan } | { kind: "rename"; page: number } | { kind: "insert"; after?: number } | { kind: "new" } | { kind: "document" } | { kind: "toolbars" };
 
 export type Settings = {
   author: string;
@@ -79,6 +82,7 @@ type State = {
   textRects: { page: number; rects: Rect[]; text: string } | null;
   reuse: boolean;
   markupsHidden: boolean;
+  pagesCopied: boolean;
   focus: (Focus | null)[];
   zoomRequest: { pane: number; kind: "in" | "out" | "fit"; key: number } | null;
   snapped: { point: PagePoint; kind: SnapKind } | null;
@@ -137,6 +141,7 @@ export const useStore = create<State>(() => ({
   sticky: false,
   reuse: false,
   markupsHidden: false,
+  pagesCopied: false,
   selection: [],
   editing: null,
   draft: null,

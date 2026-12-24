@@ -209,3 +209,38 @@ fn a_new_pdf_has_the_size_and_pages_asked_for() {
     let info = session.inspect(id).unwrap();
     assert_eq!((info.pages.len(), info.pages[0].width, info.pages[1].height), (2, 3024.0, 2160.0));
 }
+
+#[test]
+fn new_sheet_names_are_saved_and_can_be_reset() {
+    for modern in [false, true] {
+        let (_folder, path) = setup(0, modern);
+        let (session, id) = open(&path);
+        session.save(id, None, &edits(json!({ "labels": ["A-1 – PLAN", "2", "C"] }))).unwrap();
+        let named = labels_in(&fs::read(&path).unwrap());
+        assert_eq!((named.len(), named[1].as_str(), named[2].as_str()), (3, "2", "C"));
+        session.save(id, None, &edits(json!({ "labels": ["1", "2", "3"] }))).unwrap();
+        let doc = Document::load_mem(&fs::read(&path).unwrap()).unwrap();
+        assert!(!doc.catalog().unwrap().has(b"PageLabels"));
+    }
+}
+
+#[test]
+fn copied_and_inserted_pages_bring_their_markups_and_names() {
+    let (folder, path) = setup(90, true);
+    let (session, id) = open(&path);
+    let marked = edits(json!({ "markups": [rectangle(2, 60.0)] }));
+    assert!(session.change_pages(id, &marked, &PageOp::Paste { after: 0, path: None }).is_err());
+    session.copy_pages(id, &marked, &[2]).unwrap();
+    session.change_pages(id, &marked, &PageOp::Paste { after: 3, path: None }).unwrap();
+    let info = session.inspect(id).unwrap();
+    assert_eq!(info.annotations.iter().map(|note| note.page).collect::<Vec<_>>(), [2, 4]);
+    assert_eq!((info.pages[3].width, info.pages[3].height), (info.pages[0].width, info.pages[0].height));
+    assert_eq!(labels_in(&session.bytes(id).unwrap()), ["A-101", "A-102", "A-103", "A-102"]);
+    let other = folder.path().join("other.pdf");
+    session.create(other.to_str().unwrap(), 300.0, 200.0, 2).unwrap();
+    session.change_pages(id, &Edits::default(), &PageOp::Paste { after: 0, path: Some(other.to_str().unwrap().into()) }).unwrap();
+    let info = session.inspect(id).unwrap();
+    assert_eq!((info.pages.len(), info.pages[1].width), (6, 300.0));
+    assert_eq!(info.annotations.iter().map(|note| note.page).collect::<Vec<_>>(), [4, 6]);
+    assert_eq!(labels_in(&session.bytes(id).unwrap()), ["1", "2", "A-101", "A-102", "A-103", "A-102"]);
+}

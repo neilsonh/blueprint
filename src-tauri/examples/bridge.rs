@@ -28,6 +28,7 @@ fn answer(session: &Session, call: &Call) -> Result<Value, String> {
         "close" => value(session.close(id()?)),
         "save" => value(session.save(id()?, arg::<Option<String>>(a, "path")?.as_deref(), &arg(a, "edits")?)?),
         "change_pages" => value(session.change_pages(id()?, &arg(a, "edits")?, &arg(a, "op")?)?),
+        "copy_pages" => value(session.copy_pages(id()?, &arg(a, "edits")?, &arg::<Vec<u32>>(a, "pages")?)?),
         "extract" => value(session.extract(id()?, &arg(a, "edits")?, &arg::<Vec<u32>>(a, "pages")?, &arg::<String>(a, "path")?)?),
         "create" => value(session.create(&arg::<String>(a, "path")?, arg(a, "width")?, arg(a, "height")?, arg(a, "count")?)?),
         "user" => value(session.user()),

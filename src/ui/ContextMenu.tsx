@@ -2,13 +2,14 @@ import { Check } from "@phosphor-icons/react";
 import { useEffect, useLayoutEffect, useRef, type ReactNode } from "react";
 import { create } from "zustand";
 import { canPaste, copy, cut, duplicate, paste } from "../state/clipboard";
-import { putMarkups, removeMarkups } from "../state/documents";
-import { get, selected, setSettings } from "../state/store";
+import { changePages, copyPages, cutPages, insertPages, putMarkups, removeMarkups, setLabels } from "../state/documents";
+import { activeDoc, get, selected, set, setSettings, type PageDialog } from "../state/store";
 import { editText, type Input } from "../state/tools";
-import { command, reorder, runCommand } from "../state/commands";
+import { command, keysText, openLabels, reorder, runCommand } from "../state/commands";
 import { textBoxIndex } from "../markup/edit";
+import { ICONS } from "./glyphs";
 
-export type Entry = { label: string; run: () => void; disabled?: boolean; checked?: boolean; icon?: ReactNode; detail?: ReactNode; title?: string } | "-";
+export type Entry = { label: string; run: () => void; disabled?: boolean; checked?: boolean; icon?: ReactNode; keys?: string; detail?: ReactNode; title?: string } | "-";
 const useMenu = create<{ x: number; y: number; entries: Entry[] }>(() => ({ x: 0, y: 0, entries: [] }));
 const close = () => useMenu.setState({ entries: [] });
 
@@ -20,6 +21,53 @@ export const commandEntries = (ids: string[]): Entry[] =>
     const { label, on, ready, later, run } = command(id);
     return { label, checked: on?.(get()), disabled: ready && !ready(get()), title: later ? "Not built yet" : undefined, run };
   });
+
+export function openPageMenu(x: number, y: number, pages: number[]) {
+  const doc = activeDoc(get());
+  if (!doc) return;
+  const last = pages.at(-1)!;
+  const every = pages.length >= doc.pages.length;
+  const from = (id: string, run?: () => void, change: Partial<Exclude<Entry, "-">> = {}): Entry => {
+    const { label, keys, later } = command(id);
+    const Icon = ICONS[id];
+    return { label, keys, icon: Icon && <Icon size={18} />, disabled: later, title: later ? "Not built yet" : undefined, run: run ?? (() => {}), ...change };
+  };
+  const unbuilt = (label: string, keys?: string): Entry => ({ label, keys, disabled: true, title: "Not built yet", run: () => {} });
+  const ask = (op: PageDialog) => () => set({ dialog: { kind: "pages", op, pages } });
+  const marked = doc.present.markups.some((markup) => pages.includes(markup.page));
+  showMenu(x, y, [
+    from("document.setup"),
+    from("measure.scale", () => set({ dialog: { kind: "scale", distance: null, pages } })),
+    "-",
+    { label: "Cut Pages", run: () => void cutPages(pages), disabled: every },
+    { label: "Copy Pages", run: () => void copyPages(pages) },
+    unbuilt("Copy Page to Snapshot", "mod+alt+c"),
+    { label: "Paste Pages", run: () => void changePages({ kind: "paste", after: last, path: null }), disabled: !get().pagesCopied },
+    "-",
+    unbuilt("Apply Stamp…"),
+    "-",
+    from("document.insertBlank", () => set({ dialog: { kind: "insert", after: last } }), { label: "Insert Blank Page…" }),
+    from("document.insertPages", () => void insertPages(last), { label: "Insert Pages…" }),
+    from("document.extract", ask("extract")),
+    from("document.replace"),
+    from("document.delete", ask("delete"), { disabled: every }),
+    from("document.rotate", ask("rotate")),
+    from("document.number"),
+    { label: "Rename Page Label", run: () => set({ dialog: { kind: "rename", page: pages[0]! } }) },
+    from("document.labels", () => openLabels(pages)),
+    { label: "Reset All Page Labels", run: () => setLabels(new Map(doc.pages.map((_, i) => [i + 1, String(i + 1)]))) },
+    "-",
+    from("document.ocr", () => set({ dialog: { kind: "ocr", pages } })),
+    "-",
+    unbuilt("Export Pages"),
+    unbuilt("Email Pages…"),
+    from("file.print", undefined, { label: "Print Pages…", keys: undefined }),
+    "-",
+    unbuilt("Repair PDF"),
+    from("document.flatten", ask("flatten"), { disabled: !marked }),
+    unbuilt("Markup Summary"),
+  ]);
+}
 
 export function addToChest() {
   const { settings } = get();
@@ -126,6 +174,7 @@ export function ContextMenu() {
             <span>{entry.checked ? <Check size={13} weight="bold" /> : entry.icon}</span>
             {entry.detail}
             {entry.label}
+            {entry.keys && <kbd className="menu-keys">{keysText(entry.keys)}</kbd>}
           </button>
         ),
       )}

@@ -1,7 +1,7 @@
 import { CaretDown, CaretRight, Check, X } from "@phosphor-icons/react";
 import { Menubar } from "radix-ui";
 import { useEffect, useState } from "react";
-import { mac, native } from "../bridge";
+import { mac, native, onMaximized, windowButtons, windows } from "../bridge";
 import { amountsOf, formatQuantity, type Quantity } from "../markup/measure";
 import { LABELS, type MarkupKind } from "../markup/types";
 import { command, keysText, MENUS, runCommand, STAMP_ITEMS, TOOLBAR_MENU, TOOLBARS, type Command, type MenuEntry } from "../state/commands";
@@ -47,6 +47,24 @@ export function MenuBar() {
           </Menubar.Menu>
         ))}
       </Menubar.Root>
+      {windows && <WindowButtons />}
+    </div>
+  );
+}
+
+function WindowButtons() {
+  const [maximized, setMaximized] = useState(false);
+  useEffect(() => onMaximized(setMaximized), []);
+  const button = (label: string, drawing: string, run: () => void) => (
+    <button className="window-button" aria-label={label} title={label} tabIndex={-1} onClick={run}>
+      <svg width="10" height="10" viewBox="0 0 10 10" fill="none" stroke="currentColor" aria-hidden="true"><path d={drawing} /></svg>
+    </button>
+  );
+  return (
+    <div className="window-buttons">
+      {button("Minimize", "M0 5.5h10", windowButtons.minimize)}
+      {maximized ? button("Restore", "M2.5 2.500v-2h7v7h-2M.5 2.500h7v7h-7z", windowButtons.maximize) : button("Maximize", "M.5.500h9v9h-9z", windowButtons.maximize)}
+      {button("Close", "M.5.500l9 9M9.500.500l-9 9", windowButtons.close)}
     </div>
   );
 }

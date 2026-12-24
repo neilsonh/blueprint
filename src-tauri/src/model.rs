@@ -169,6 +169,19 @@ pub struct Edits {
     pub markups: Vec<MarkupOut>,
     pub removed: Vec<u32>,
     pub scales: BTreeMap<u32, Option<serde_json::Value>>,
+    pub labels: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Word {
+    pub text: String,
+    pub rect: Rect,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ReadPage {
+    pub page: u32,
+    pub words: Vec<Word>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -178,4 +191,6 @@ pub enum PageOp {
     Delete { pages: Vec<u32> },
     Flatten { pages: Vec<u32> },
     Insert { after: u32, width: f64, height: f64, count: u32 },
+    Paste { after: u32, path: Option<String> },
+    Ocr { read: Vec<ReadPage> },
 }

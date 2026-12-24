@@ -163,6 +163,7 @@ export const ICONS: Record<string, Glyph> = {
   "document.setup": PageSetup,
   "document.rotate": RotatePages,
   "document.insertBlank": InsertPage,
+  "document.insertPages": InsertPage,
   "document.extract": Extract,
   "document.replace": Replace,
   "document.delete": DeletePages,

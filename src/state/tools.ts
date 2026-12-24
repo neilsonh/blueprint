@@ -7,7 +7,7 @@ import { graphicsOf } from "../markup/graphics";
 import { topmost } from "../markup/paint";
 import { CLOSED, createMarkup, FREEHAND, MEASURES, SNAPS, TEXTUAL, VERTEX_DRAWN, type Markup, type MarkupKind } from "../markup/types";
 import { addMarkups, finishEditing, goToPage, putMarkups } from "./documents";
-import { activeDoc, get, scaleOf, selected, set, setSettings, styleFor, type ChestItem, type Draft, type Tool } from "./store";
+import { activeDoc, get, scaleOf, selected, set, setSettings, styleFor, type ChestItem, type Draft, type LabelPlan, type Tool } from "./store";
 
 export type Input = { pane: number; page: number; raw: PagePoint; zoom: number; shift: boolean; alt: boolean; toggle: boolean };
 export type Grip = "pan" | "tool" | "zoom" | null;
@@ -76,6 +76,7 @@ type Drag =
   | { kind: "lasso"; from: PagePoint; keep: string[]; moved: boolean }
   | { kind: "text"; from: number; highlight: boolean }
   | { kind: "ink" }
+  | { kind: "region"; from: PagePoint }
   | { kind: "shape"; from: PagePoint; first: boolean }
   | null;
 
@@ -133,6 +134,10 @@ export function finishDraft() {
   if (clean.length >= (CLOSED.has(kind) ? 3 : 2)) commit(kind, page, clean);
 }
 
+function leaveRegion(plan: LabelPlan) {
+  set({ tool: { kind: "pan" }, lasso: null, dialog: plan.regions.length ? { kind: "region", plan } : { kind: "labels", plan } });
+}
+
 export function cancelStep(): void {
   const s = get();
   drag = null;
@@ -144,6 +149,7 @@ export function cancelStep(): void {
   }
   if (s.textRects) return void set({ textRects: null });
   if (s.selection.length) return void set({ selection: [], preview: null });
+  if (s.tool.kind === "region") return leaveRegion(s.tool.labels);
   if (s.tool.kind !== "pan") setTool({ kind: "pan" });
 }
 
@@ -182,7 +188,7 @@ export function cursorFor(input: Input): string {
   const { tool } = get();
   if (tool.kind === "zoom") return "zoom-in";
   if (tool.kind === "selectText") return "text";
-  if (tool.kind === "calibrate") return "crosshair";
+  if (tool.kind === "calibrate" || tool.kind === "region") return "crosshair";
   if (tool.kind === "draw") return tool.markup === "highlight" && caret(input) !== null ? "text" : "crosshair";
   const handle = handleUnder(input);
   if (handle) return handle.cursor;
@@ -221,6 +227,10 @@ export function press(input: Input): Grip {
     const at = caret(input);
     set({ textRects: null });
     if (at !== null) drag = { kind: "text", from: at, highlight: false };
+    return "tool";
+  }
+  if (tool.kind === "region") {
+    drag = { kind: "region", from: input.raw };
     return "tool";
   }
   const kind = tool.kind === "calibrate" ? "calibrate" : tool.markup;
@@ -271,6 +281,7 @@ export function move(input: Input) {
     set({ snapped: found ? { point: found.point, kind: found.kind } : null });
     return void set({ preview: [moveHandle(drag.original, drag.handle, found?.point ?? { x: input.raw.x + drag.slip.x, y: input.raw.y + drag.slip.y }, input.shift)] });
   }
+  if (drag.kind === "region") return void set({ lasso: { page: input.page, a: drag.from, b: input.raw } });
   if (drag.kind === "lasso") {
     drag.moved = true;
     return void set({ lasso: { page: input.page, a: drag.from, b: input.raw } });
@@ -389,6 +400,15 @@ export function release(input: Input) {
     const touching = lasso.b.x < lasso.a.x;
     const found = doc.present.markups.filter((markup) => markup.page === input.page && captured(area, graphicsOf(markup, fppOf(input.page)).bounds, touching));
     return void set({ selection: [...new Set([...current.keep, ...found.map((markup) => markup.id)])] });
+  }
+  if (current.kind === "region") {
+    const { tool, lasso } = get();
+    set({ lasso: null });
+    const page = activeDoc(get())?.pages[input.page - 1];
+    if (tool.kind !== "region" || !page || !lasso || distance(lasso.a, lasso.b) * input.zoom < DRAG_PX) return;
+    const regions = [...tool.labels.regions, { rect: rectOf(lasso.a, lasso.b), page: { width: page.width, height: page.height } }];
+    const pattern = [tool.labels.pattern, `[Region${regions.length}]`].filter(Boolean).join(" ");
+    return void set({ tool: { kind: "pan" }, dialog: { kind: "region", plan: { ...tool.labels, from: "region", regions, pattern } } });
   }
   if (current.kind === "text") {
     if (current.highlight) {

@@ -50,7 +50,7 @@ function Start() {
 }
 
 export function App() {
-  const s = useSlice((st) => ({ any: st.docs.length > 0, split: st.split, notice: st.notice, busy: st.busy, dropping: st.dropping }));
+  const s = useSlice((st) => ({ any: st.docs.length > 0, split: st.split, notice: st.notice, busy: st.busy, boxing: st.tool.kind === "region", dropping: st.dropping }));
   useEffect(() => {
     warmUp();
     void backend.requested().then(openPaths);
@@ -89,6 +89,7 @@ export function App() {
                     <button className="toggle" aria-label="Dismiss" onClick={() => set({ notice: null })}><X size={14} /></button>
                   </div>
                 )}
+                {s.boxing && !s.notice && <div className="busy" role="status">Draw a box around the sheet number or name. Press Esc to go back.</div>}
                 {s.busy && <div className="busy" role="status">{s.busy}</div>}
               </div>
               <BottomBar />

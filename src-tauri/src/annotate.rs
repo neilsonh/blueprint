@@ -1,5 +1,5 @@
 use crate::model::{Edits, MarkupOut, Matrix, Op, Point, Rect};
-use crate::pages::{apply, geometry, map_rect};
+use crate::pages::{apply, geometry, map_rect, name_pages};
 use crate::read::annotation_refs;
 use lopdf::{Dictionary, Document, IncrementalDocument, Object, ObjectId, Stream, dictionary, text_string};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -37,7 +37,7 @@ fn flat(points: &[Point], m: &Matrix) -> Vec<f64> {
         .collect()
 }
 
-fn win_ansi(text: &str) -> Vec<u8> {
+pub fn win_ansi(text: &str) -> Vec<u8> {
     const HIGH: [(char, u8); 18] = [
         ('€', 0x80), ('‚', 0x82), ('„', 0x84), ('…', 0x85), ('†', 0x86), ('‰', 0x89), ('‹', 0x8b), ('Œ', 0x8c), ('‘', 0x91),
         ('’', 0x92), ('“', 0x93), ('”', 0x94), ('•', 0x95), ('–', 0x96), ('—', 0x97), ('™', 0x99), ('›', 0x9b), ('œ', 0x9c),
@@ -318,6 +318,12 @@ pub fn apply_edits(bytes: &[u8], doc: &Document, edits: &Edits) -> Result<Vec<u8
             scale: edits.scales.get(&number),
         };
         edit_page(doc, &mut next, page, &page_edits, &removed)?;
+    }
+    if let Some(labels) = &edits.labels {
+        let root = doc.trailer.get(b"Root").and_then(Object::as_reference).map_err(|e| e.to_string())?;
+        let mut catalog = doc.catalog().map_err(|e| e.to_string())?.clone();
+        name_pages(&mut catalog, labels);
+        next.objects.insert(root, catalog.into());
     }
     if next.objects.is_empty() {
         return Ok(bytes.to_vec());

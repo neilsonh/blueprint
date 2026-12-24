@@ -143,6 +143,10 @@ export class PageRenderer {
     return this.front.render(job);
   }
 
+  region(page: number, scale: number, area: Rect): Promise<ImageBitmap> {
+    return this.backReady.then(() => this.back.render({ page, scale, offsetX: -area.x, offsetY: -area.y, width: area.width, height: area.height, background: PAPER, priority: PRIORITY.prefetch }).promise);
+  }
+
   private wholePage(page: number, side: number, priority: number) {
     const size = this.pages[page - 1]!;
     const scale = side / Math.max(size.width, size.height);

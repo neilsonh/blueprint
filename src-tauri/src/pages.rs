@@ -1,5 +1,5 @@
 use crate::model::{Bookmark, Matrix, PageInfo, Point, Rect};
-use lopdf::{Dictionary, Document, Object, ObjectId, decode_text_string, dictionary};
+use lopdf::{Dictionary, Document, Object, ObjectId, decode_text_string, dictionary, text_string};
 use std::collections::{HashMap, HashSet};
 
 const MAX_DEPTH: usize = 64;
@@ -189,16 +189,46 @@ fn numbered(page: usize) -> Dictionary {
     dictionary! { "S" => "D", "St" => page as i64 + 1 }
 }
 
-pub fn relabel(doc: &mut Document, order: &[Option<usize>]) {
-    let Some(labels) = Labels::read(doc) else { return };
+pub enum Origin {
+    Kept(usize),
+    Blank,
+    Pasted(usize),
+}
+
+pub fn relabel(doc: &mut Document, order: &[Origin]) {
+    relabel_with(doc, order, None);
+}
+
+fn relabel_with(doc: &mut Document, order: &[Origin], pasted: Option<Labels>) {
+    let kept = Labels::read(doc);
+    if kept.is_none() && pasted.is_none() {
+        return;
+    }
+    let style = |labels: &Option<Labels>, page: usize, now: usize| labels.as_ref().map_or_else(|| numbered(now), |labels| labels.of(page));
     let nums = order
         .iter()
         .enumerate()
-        .flat_map(|(now, was)| [Object::Integer(now as i64), was.map_or_else(|| numbered(now), |page| labels.of(page)).into()])
+        .flat_map(|(now, origin)| {
+            let label = match origin {
+                Origin::Kept(page) => style(&kept, *page, now),
+                Origin::Pasted(page) => style(&pasted, *page, now),
+                Origin::Blank => numbered(now),
+            };
+            [Object::Integer(now as i64), label.into()]
+        })
         .collect();
     if let Ok(catalog) = doc.catalog_mut() {
         catalog.set("PageLabels", dictionary! { "Nums" => Object::Array(nums) });
     }
+}
+
+pub fn name_pages(catalog: &mut Dictionary, labels: &[String]) {
+    if labels.iter().enumerate().all(|(i, label)| *label == (i + 1).to_string()) {
+        catalog.remove(b"PageLabels");
+        return;
+    }
+    let nums = labels.iter().enumerate().flat_map(|(i, label)| [Object::Integer(i as i64), dictionary! { "P" => text_string(label) }.into()]).collect();
+    catalog.set("PageLabels", dictionary! { "Nums" => Object::Array(nums) });
 }
 
 pub fn blank(parent: ObjectId, width: f64, height: f64) -> Dictionary {
@@ -206,16 +236,78 @@ pub fn blank(parent: ObjectId, width: f64, height: f64) -> Dictionary {
     dictionary! { "Type" => "Page", "Parent" => parent, "MediaBox" => area(), "CropBox" => area(), "Rotate" => 0, "Resources" => Dictionary::new() }
 }
 
+struct Slot {
+    after: usize,
+    total: usize,
+    neighbor: ObjectId,
+    parent: ObjectId,
+}
+
+impl Slot {
+    fn find(doc: &Document, after: u32) -> Result<Self, String> {
+        let ids: Vec<ObjectId> = doc.page_iter().collect();
+        let after = (after as usize).min(ids.len());
+        let neighbor = ids[after.max(1) - 1];
+        let parent = doc.get_dictionary(neighbor).and_then(|page| page.get(b"Parent")).and_then(Object::as_reference).map_err(|e| e.to_string())?;
+        Ok(Self { after, total: ids.len(), neighbor, parent })
+    }
+
+    fn order(&self, made: impl Iterator<Item = Origin>) -> Vec<Origin> {
+        (0..self.after).map(Origin::Kept).chain(made).chain((self.after..self.total).map(Origin::Kept)).collect()
+    }
+}
+
 pub fn insert_blank(doc: &mut Document, after: u32, width: f64, height: f64, count: u32) -> Result<(), String> {
-    let ids: Vec<ObjectId> = doc.page_iter().collect();
-    let after = (after as usize).min(ids.len());
-    let neighbor = ids[after.max(1) - 1];
-    let parent = doc.get_dictionary(neighbor).and_then(|page| page.get(b"Parent")).and_then(Object::as_reference).map_err(|e| e.to_string())?;
-    let made: Vec<Object> = (0..count).map(|_| doc.add_object(blank(parent, width, height)).into()).collect();
+    let slot = Slot::find(doc, after)?;
+    let made = (0..count).map(|_| doc.add_object(blank(slot.parent, width, height)).into()).collect();
+    put_in(doc, &slot, made)?;
+    relabel(doc, &slot.order((0..count).map(|_| Origin::Blank)));
+    Ok(())
+}
+
+pub fn paste(doc: &mut Document, mut source: Document, after: u32) -> Result<(), String> {
+    const HANDED_DOWN: [&[u8]; 4] = [b"Resources", b"MediaBox", b"CropBox", b"Rotate"];
+    let slot = Slot::find(doc, after)?;
+    source.renumber_objects_with(doc.max_id + 1);
+    let ids: Vec<ObjectId> = source.page_iter().collect();
+    for id in &ids {
+        let handed: Vec<_> = HANDED_DOWN.iter().filter_map(|key| Some((*key, inherited(&source, *id, key)?.clone()))).collect();
+        let page = source.get_dictionary_mut(*id).map_err(|e| e.to_string())?;
+        for (key, value) in handed {
+            page.set(key, value);
+        }
+        page.set("Parent", slot.parent);
+        page.remove(b"StructParents");
+    }
+    let labels = Labels::read(&source);
+    let mut waiting = ids.clone();
+    while let Some(id) = waiting.pop() {
+        let Some(object) = source.objects.remove(&id) else { continue };
+        references(&object, &mut waiting);
+        doc.objects.insert(id, object);
+    }
+    doc.max_id = doc.max_id.max(source.max_id);
+    put_in(doc, &slot, ids.iter().map(|id| (*id).into()).collect())?;
+    relabel_with(doc, &slot.order((0..ids.len()).map(Origin::Pasted)), labels);
+    Ok(())
+}
+
+fn references(object: &Object, out: &mut Vec<ObjectId>) {
+    match object {
+        Object::Reference(id) => out.push(*id),
+        Object::Array(items) => items.iter().for_each(|item| references(item, out)),
+        Object::Dictionary(dict) => dict.iter().for_each(|(_, value)| references(value, out)),
+        Object::Stream(stream) => stream.dict.iter().for_each(|(_, value)| references(value, out)),
+        _ => {}
+    }
+}
+
+fn put_in(doc: &mut Document, slot: &Slot, made: Vec<Object>) -> Result<(), String> {
+    let (count, parent, neighbor) = (made.len() as i64, slot.parent, slot.neighbor);
     let (_, kids) = doc.get_dictionary(parent).and_then(|node| node.get(b"Kids")).and_then(|kids| doc.dereference(kids)).map_err(|e| e.to_string())?;
     let mut kids = kids.as_array().map_err(|e| e.to_string())?.clone();
     let beside = kids.iter().position(|kid| kid.as_reference().is_ok_and(|id| id == neighbor)).ok_or("The page list couldn't be read.")?;
-    let at = if after == 0 { beside } else { beside + 1 };
+    let at = if slot.after == 0 { beside } else { beside + 1 };
     kids.splice(at..at, made);
     doc.get_dictionary_mut(parent).map_err(|e| e.to_string())?.set("Kids", kids);
     let mut node = Some(parent);
@@ -223,11 +315,9 @@ pub fn insert_blank(doc: &mut Document, after: u32, width: f64, height: f64, cou
         let Some(id) = node else { break };
         let total = doc.get_dictionary(id).ok().and_then(|dict| dict.get_deref(b"Count", doc).ok()).and_then(number).unwrap_or(0.0) as i64;
         let dict = doc.get_dictionary_mut(id).map_err(|e| e.to_string())?;
-        dict.set("Count", total + i64::from(count));
+        dict.set("Count", total + count);
         node = dict.get(b"Parent").and_then(Object::as_reference).ok();
     }
-    let order: Vec<Option<usize>> = (0..after).map(Some).chain((0..count).map(|_| None)).chain((after..ids.len()).map(Some)).collect();
-    relabel(doc, &order);
     Ok(())
 }
 

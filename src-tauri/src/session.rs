@@ -1,6 +1,7 @@
 use crate::annotate::apply_edits;
 use crate::model::{DocumentInfo, Edits, Handle, PageOp};
-use crate::{flatten, pages, read};
+use crate::pages::Origin;
+use crate::{flatten, ocr, pages, read};
 use lopdf::{Document, Object, dictionary};
 use std::collections::HashMap;
 use std::fs;
@@ -21,6 +22,7 @@ pub struct Opened {
 pub struct Session {
     next: AtomicU32,
     documents: Mutex<HashMap<u32, Arc<Opened>>>,
+    copied: Mutex<Option<Vec<u8>>>,
 }
 
 type Outcome<T> = Result<T, String>;
@@ -78,6 +80,10 @@ fn write_safely(path: &Path, bytes: &[u8]) -> Outcome<()> {
     })
 }
 
+fn read_file(path: &Path) -> Outcome<Vec<u8>> {
+    fs::read(path).map_err(|error| format!("Couldn't open {}: {error}", path.display()))
+}
+
 fn saved(document: &mut Document) -> Outcome<Vec<u8>> {
     let mut out = Vec::new();
     document.save_to(&mut out).map_err(|e| e.to_string())?;
@@ -91,7 +97,7 @@ impl Session {
 
     pub fn open(&self, path: &str) -> Outcome<Handle> {
         let path = PathBuf::from(path);
-        let bytes = fs::read(&path).map_err(|error| format!("Couldn't open {}: {error}", path.display()))?;
+        let bytes = read_file(&path)?;
         let opened = Opened::new(path, bytes);
         let id = self.next.fetch_add(1, Ordering::Relaxed) + 1;
         let handle = opened.handle(id);
@@ -159,12 +165,20 @@ impl Session {
                 if chosen.len() >= document.page_iter().count() {
                     return Err("A PDF needs at least one page.".into());
                 }
-                let order: Vec<Option<usize>> = (0..document.page_iter().count()).filter(|page| !chosen.contains(&(*page as u32 + 1))).map(Some).collect();
+                let order: Vec<Origin> = (0..document.page_iter().count()).filter(|page| !chosen.contains(&(*page as u32 + 1))).map(Origin::Kept).collect();
                 pages::relabel(&mut document, &order);
                 document.delete_pages(chosen);
             }
             PageOp::Flatten { pages: chosen } => flatten::flatten(&mut document, chosen)?,
             PageOp::Insert { after, width, height, count } => pages::insert_blank(&mut document, *after, *width, *height, *count)?,
+            PageOp::Paste { after, path } => {
+                let bytes = match path {
+                    Some(path) => read_file(Path::new(path))?,
+                    None => self.copied.lock().unwrap().clone().ok_or("No pages have been copied.")?,
+                };
+                pages::paste(&mut document, parse(&bytes)?, *after)?;
+            }
+            PageOp::Ocr { read } => ocr::write(&mut document, read)?,
         }
         let changed = Opened {
             disk_time: Mutex::new(*opened.disk_time.lock().unwrap()),
@@ -177,10 +191,20 @@ impl Session {
     }
 
     pub fn extract(&self, id: u32, edits: &Edits, chosen: &[u32], path: &str) -> Outcome<()> {
+        write_safely(Path::new(path), &self.only(id, edits, chosen)?)
+    }
+
+    pub fn copy_pages(&self, id: u32, edits: &Edits, chosen: &[u32]) -> Outcome<()> {
+        let bytes = self.only(id, edits, chosen)?;
+        *self.copied.lock().unwrap() = Some(bytes);
+        Ok(())
+    }
+
+    fn only(&self, id: u32, edits: &Edits, chosen: &[u32]) -> Outcome<Vec<u8>> {
         let opened = self.get(id)?;
         let mut document = parse(&opened.edited(edits)?)?;
         let others: Vec<u32> = document.get_pages().keys().copied().filter(|page| !chosen.contains(page)).collect();
-        let order: Vec<Option<usize>> = (0..document.page_iter().count()).filter(|page| chosen.contains(&(*page as u32 + 1))).map(Some).collect();
+        let order: Vec<Origin> = (0..document.page_iter().count()).filter(|page| chosen.contains(&(*page as u32 + 1))).map(Origin::Kept).collect();
         pages::relabel(&mut document, &order);
         document.delete_pages(&others);
         if let Ok(catalog) = document.catalog_mut() {
@@ -189,7 +213,7 @@ impl Session {
             }
         }
         document.prune_objects();
-        write_safely(Path::new(path), &saved(&mut document)?)
+        saved(&mut document)
     }
 
     pub fn create(&self, path: &str, width: f64, height: f64, count: u32) -> Outcome<()> {

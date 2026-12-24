@@ -40,11 +40,12 @@ export type PdfAnnotation = {
   dataMatrix: Matrix | null;
 };
 export type DocumentInfo = { pages: PageInfo[]; bookmarks: Bookmark[]; annotations: PdfAnnotation[]; locked: boolean };
-export type Edits = { markups: object[]; removed: number[]; scales: Record<number, SheetScale | null> };
-export type PageOp = { kind: "rotate"; pages: number[]; degrees: number } | { kind: "delete" | "flatten"; pages: number[] } | { kind: "insert"; after: number; width: number; height: number; count: number };
+export type Edits = { markups: object[]; removed: number[]; scales: Record<number, SheetScale | null>; labels: string[] | null };
+export type PageOp = { kind: "rotate"; pages: number[]; degrees: number } | { kind: "delete" | "flatten"; pages: number[] } | { kind: "insert"; after: number; width: number; height: number; count: number } | { kind: "paste"; after: number; path: string | null } | { kind: "ocr"; read: { page: number; words: { text: string; rect: Rect }[] }[] };
 
 export const native = isTauri();
 export const mac = /Mac/.test(navigator.userAgent);
+export const windows = /Windows/.test(navigator.userAgent);
 
 async function viaBridge<T>(command: string, args: object): Promise<T> {
   const reply = (await (await fetch("/__bridge", { method: "POST", body: JSON.stringify({ command, args }) })).json()) as { ok: T; error?: string };
@@ -71,6 +72,7 @@ export const backend = {
   close: (id: number) => call<void>("close", { id }),
   save: (id: number, path: string | null, edits: Edits) => call<Handle>("save", { id, path, edits }),
   changePages: (id: number, edits: Edits, op: PageOp) => call<void>("change_pages", { id, edits, op }),
+  copyPages: (id: number, edits: Edits, pages: number[]) => call<void>("copy_pages", { id, edits, pages }),
   extract: (id: number, edits: Edits, pages: number[], path: string) => call<void>("extract", { id, edits, pages, path }),
   create: (path: string, width: number, height: number, count: number) => call<void>("create", { path, width, height, count }),
   user: () => call<string>("user", {}),
@@ -83,6 +85,10 @@ const PDF = [{ name: "PDF", extensions: ["pdf"] }];
 export async function choosePdfs(): Promise<string[]> {
   if (!native) return [];
   return (await pickFile({ multiple: true, filters: PDF })) ?? [];
+}
+
+export async function choosePdf(): Promise<string | null> {
+  return native ? pickFile({ multiple: false, filters: PDF }) : null;
 }
 
 export async function chooseTarget(suggested: string, extension = "pdf"): Promise<string | null> {
@@ -107,6 +113,21 @@ export function onQuit(allowed: () => boolean): () => void {
   const stop = getCurrentWindow().onCloseRequested((event) => {
     if (!allowed()) event.preventDefault();
   });
+  return () => void stop.then((run) => run());
+}
+
+export const windowButtons = {
+  minimize: () => void getCurrentWindow().minimize(),
+  maximize: () => void getCurrentWindow().toggleMaximize(),
+  close: () => void getCurrentWindow().close(),
+};
+
+export function onMaximized(tell: (maximized: boolean) => void): () => void {
+  if (!native) return () => {};
+  const window = getCurrentWindow();
+  const check = () => void window.isMaximized().then(tell);
+  check();
+  const stop = window.onResized(check);
   return () => void stop.then((run) => run());
 }
 

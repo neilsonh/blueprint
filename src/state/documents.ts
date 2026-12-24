@@ -1,4 +1,4 @@
-import { backend, choosePdfs, chooseTarget, quit, type Edits, type PageOp } from "../bridge";
+import { backend, choosePdf, choosePdfs, chooseTarget, quit, type Edits, type PageOp } from "../bridge";
 import type { Rect } from "../engine/geometry";
 import { PageRenderer } from "../engine/renderer";
 import type { SheetScale } from "../engine/scale";
@@ -9,7 +9,7 @@ import { activeDoc, changeDoc, emptyPane, fail, get, isDirty, set, setSettings, 
 
 const HISTORY = 200;
 const RECENTS = 20;
-const BLANK: Snapshot = { markups: [], scales: {} };
+const BLANK: Snapshot = { markups: [], scales: {}, labels: null };
 
 let keys = 0;
 export const nextKey = () => ++keys;
@@ -21,7 +21,7 @@ async function inspect(id: number) {
   const markups = info.annotations.flatMap((note) => fromPdf(note, info.pages[note.page - 1]!) ?? []);
   const scales: Record<number, SheetScale | null> = {};
   info.pages.forEach((page, i) => page.scale && (scales[i + 1] = page.scale));
-  const loaded: Snapshot = { markups, scales };
+  const loaded: Snapshot = { markups, scales, labels: null };
   changeDoc(id, { info, bookmarks: info.bookmarks, present: loaded, saved: loaded, past: [], future: [] });
   if (get().markupsHidden) hideNatives(get().docs.find((d) => d.id === id)!);
 }
@@ -42,7 +42,7 @@ export async function openPath(path: string) {
       renderer.stop();
       throw error;
     }
-    const doc: Doc = { ...handle, pages, renderer, info: null, bookmarks: [], present: BLANK, saved: BLANK, past: [], future: [], altered: false, page: 1, revision: 0 };
+    const doc: Doc = { ...handle, pages, fileLabels: pages.map((page) => page.label), renderer, info: null, bookmarks: [], present: BLANK, saved: BLANK, past: [], future: [], altered: false, page: 1, revision: 0 };
     set((s) => ({ docs: [...s.docs, doc], busy: null }));
     showDoc(handle.id);
     setSettings({ recents: [path, ...get().settings.recents.filter((p) => p !== path)].slice(0, RECENTS) });
@@ -169,6 +169,13 @@ export function toggleMarkups() {
   get().docs.forEach(hideNatives);
 }
 
+const labeled = (doc: Doc, { labels }: Snapshot) => (labels === doc.present.labels ? doc.pages : doc.pages.map((page, i) => ({ ...page, label: (labels ?? doc.fileLabels)[i]! })));
+
+export function setLabels(changed: Map<number, string>) {
+  const doc = activeDoc(get());
+  if (doc && [...changed].some(([page, label]) => doc.pages[page - 1]?.label !== label)) record((snapshot) => ({ ...snapshot, labels: doc.pages.map((page, i) => changed.get(i + 1) ?? page.label) }));
+}
+
 export function record(change: (snapshot: Snapshot) => Snapshot) {
   const doc = activeDoc(get());
   if (!doc) return;
@@ -176,7 +183,7 @@ export function record(change: (snapshot: Snapshot) => Snapshot) {
   const next = change(doc.present);
   if (next === doc.present) return;
   showNatives(doc, next);
-  changeDoc(doc.id, { past: [...doc.past.slice(-HISTORY), doc.present], present: next, future: [] });
+  changeDoc(doc.id, { past: [...doc.past.slice(-HISTORY), doc.present], present: next, future: [], pages: labeled(doc, next) });
 }
 
 const touched = (markup: Markup): Markup => ({ ...markup, native: false, modified: new Date().toISOString() });
@@ -204,7 +211,7 @@ export function setScale(pages: number[], scale: SheetScale | null) {
     const affected = new Set(pages);
     const ours = new Set(activeDoc(get())?.info?.annotations.flatMap((note) => (note.data ? [note.object] : [])));
     const stale = (m: Markup) => m.native && affected.has(m.page) && NEEDS_SCALE.has(m.kind) && ours.has(m.source!);
-    return { scales, markups: snapshot.markups.map((m) => (stale(m) ? touched(m) : m)) };
+    return { ...snapshot, scales, markups: snapshot.markups.map((m) => (stale(m) ? touched(m) : m)) };
   });
 }
 
@@ -214,7 +221,7 @@ function timeTravel(from: "past" | "future") {
   if (!doc || !target) return;
   const to = from === "past" ? "future" : "past";
   showNatives(doc, target);
-  changeDoc(doc.id, { present: target, [from]: doc[from].slice(0, -1), [to]: [...doc[to], doc.present] });
+  changeDoc(doc.id, { present: target, pages: labeled(doc, target), [from]: doc[from].slice(0, -1), [to]: [...doc[to], doc.present] });
   const alive = new Set(target.markups.map((m) => m.id));
   set((s) => ({ selection: s.selection.filter((id) => alive.has(id)), draft: null, preview: null }));
 }
@@ -223,7 +230,7 @@ export const undo = () => timeTravel("past");
 export const redo = () => timeTravel("future");
 
 export function editsOf(doc: Doc): Edits {
-  const { markups, scales } = doc.present;
+  const { markups, scales, labels } = doc.present;
   const original = doc.info?.annotations ?? [];
   const kept = new Set(markups.filter((m) => m.native).map((m) => m.source));
   const originalScale = (page: number) => doc.info?.pages[page - 1]?.scale ?? null;
@@ -232,6 +239,7 @@ export function editsOf(doc: Doc): Edits {
     markups: markups.filter((m) => !m.native).map((m) => toPdf(m, scales[m.page] ?? null)),
     removed: original.filter((note) => imported(doc, note.object) && !kept.has(note.object)).map((note) => note.object),
     scales: Object.fromEntries(changedScales),
+    labels,
   };
 }
 
@@ -262,16 +270,17 @@ export async function changePages(op: PageOp) {
   finishEditing();
   const doc = activeDoc(get());
   if (!doc?.info) return;
-  set({ busy: { rotate: "Rotating…", delete: "Deleting…", flatten: "Flattening…", insert: "Inserting…" }[op.kind], notice: null });
+  set({ busy: { rotate: "Rotating…", delete: "Deleting…", flatten: "Flattening…", insert: "Inserting…", paste: "Inserting…", ocr: "Saving the text…" }[op.kind], notice: null });
   try {
     await backend.changePages(doc.id, editsOf(doc), op);
     const renderer = new PageRenderer();
     const pages = await renderer.open(await backend.bytes(doc.id));
     const deleted = op.kind === "delete" ? op.pages : [];
-    const added = (page: number) => (op.kind === "insert" && page > op.after ? op.count : 0);
+    const grown = pages.length - doc.pages.length;
+    const added = (page: number) => ((op.kind === "insert" || op.kind === "paste") && page > op.after ? grown : 0);
     const follow = (page: number) => Math.min(pages.length, Math.max(1, page + added(page) - deleted.filter((p) => p < page).length));
     set((s) => ({
-      docs: s.docs.map((d) => (d.id === doc.id ? { ...d, pages, renderer, info: null, present: BLANK, saved: BLANK, past: [], future: [], altered: true, page: follow(d.page), revision: d.revision + 1 } : d)),
+      docs: s.docs.map((d) => (d.id === doc.id ? { ...d, pages, fileLabels: pages.map((page) => page.label), renderer, info: null, present: BLANK, saved: BLANK, past: [], future: [], altered: true, page: follow(d.page), revision: d.revision + 1 } : d)),
       panes: s.panes.map((pane) => (pane.docId === doc.id ? { ...pane, page: follow(pane.page), back: [], forward: [] } : pane)),
       selection: [],
       draft: null,
@@ -283,6 +292,29 @@ export async function changePages(op: PageOp) {
   } catch (error) {
     fail(error);
   }
+}
+
+export async function copyPages(pages: number[]): Promise<boolean> {
+  finishEditing();
+  const doc = activeDoc(get());
+  if (!doc?.info) return false;
+  try {
+    await backend.copyPages(doc.id, editsOf(doc), pages);
+    set({ pagesCopied: true });
+    return true;
+  } catch (error) {
+    fail(error);
+    return false;
+  }
+}
+
+export async function cutPages(pages: number[]) {
+  if (await copyPages(pages)) await changePages({ kind: "delete", pages });
+}
+
+export async function insertPages(after: number) {
+  const path = await choosePdf();
+  if (path) await changePages({ kind: "paste", after, path });
 }
 
 export async function createPdf(width: number, height: number, count: number) {

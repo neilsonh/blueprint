@@ -8,12 +8,27 @@ const STEP = 12;
 let copied: Markup[] = [];
 let pastes = 0;
 
+function writeNow(text: string) {
+  const enable = (event: Event) => event.preventDefault();
+  const fill = (event: ClipboardEvent) => {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    event.clipboardData?.setData("text/plain", text);
+  };
+  document.addEventListener("beforecopy", enable, true);
+  document.addEventListener("copy", fill, true);
+  document.execCommand("copy");
+  document.removeEventListener("beforecopy", enable, true);
+  document.removeEventListener("copy", fill, true);
+}
+
 export function copy() {
   const { textRects } = get();
   if (textRects?.text) return void navigator.clipboard.writeText(textRects.text);
   const chosen = selected(get());
   if (!chosen.length) return;
   copied = chosen;
+  writeNow(chosen.map((markup) => markup.text || markup.subject).join("\n"));
   pastes = 0;
 }
 

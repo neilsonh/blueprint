@@ -4,8 +4,8 @@ import { handlesOf } from "../markup/edit";
 import { graphicsOf } from "../markup/graphics";
 import { paintMarkup } from "../markup/paint";
 import { createMarkup, type Markup } from "../markup/types";
-import { get, scaleOf, styleFor, type Doc } from "../state/store";
-import { draftPoints, linkAt, stampBox, STAMPS, type Input } from "../state/tools";
+import { activeDoc, get, scaleOf, styleFor, type Doc } from "../state/store";
+import { draftPoints, linkAt, pictureBox, stampBox, STAMPS, type Input } from "../state/tools";
 
 const ACCENT = "#0a84d8";
 const SNAP = "#00c853";
@@ -33,13 +33,17 @@ function draftMarkup(input: Input): Markup | null {
     const text = preset?.text ?? STAMPS[0]!;
     return { ...createMarkup("stamp", input.page, stampBox({ text, style }, input.raw), style, ""), text };
   }
+  if (tool.kind === "draw" && tool.picture && !draft) {
+    const size = activeDoc(s)?.pages[input.page - 1];
+    return size ? { ...createMarkup("image", input.page, pictureBox(tool.picture, size, input.raw), styleFor(s, "image"), ""), picture: tool.picture } : null;
+  }
   if (!draft || draft.kind === "calibrate" || draft.page !== input.page) return null;
   const points = draftPoints(draft, input);
   if (points.length < 2 && draft.kind !== "count") return null;
   const signature = JSON.stringify([draft.kind, points.length, points.at(-1), points[1]]);
   const known = lastDrafts.get("draft");
   if (known?.signature === signature) return known.markup;
-  const markup = createMarkup(draft.kind, input.page, points, preset?.style ?? styleFor(s, draft.kind), "");
+  const markup = { ...createMarkup(draft.kind, input.page, points, preset?.style ?? styleFor(s, draft.kind), ""), ...(tool.kind === "draw" && tool.picture ? { picture: tool.picture } : {}) };
   lastDrafts.set("draft", { signature, markup });
   return markup;
 }
@@ -64,7 +68,7 @@ export function drawScene(ctx: CanvasRenderingContext2D, { doc, page, pane, zoom
     if (markup.page !== page) continue;
     const moved = previews?.get(markup.id);
     if (moved) paintMarkup(ctx, moved, feet, zoom, visible);
-    else if (!markup.native) {
+    else if (!markup.native || markup.kind === "link") {
       const editing = own && s.editing === markup.id;
       paintMarkup(ctx, editing && markup.kind !== "dimension" ? { ...markup, text: "" } : markup, feet, zoom, visible);
     }
@@ -84,7 +88,7 @@ export function drawScene(ctx: CanvasRenderingContext2D, { doc, page, pane, zoom
     const draft = draftMarkup(hover);
     if (draft) {
       ctx.save();
-      if (draft.kind === "stamp") ctx.globalAlpha = 0.6;
+      if (draft.kind === "stamp" || (draft.kind === "image" && !s.draft)) ctx.globalAlpha = 0.6;
       paintMarkup(ctx, draft, feet, zoom);
       ctx.restore();
     }
@@ -106,7 +110,7 @@ export function drawScene(ctx: CanvasRenderingContext2D, { doc, page, pane, zoom
       const spot = toScreen(handle.at);
       const at = { x: spot.x + (handle.out?.x ?? 0), y: spot.y + (handle.out?.y ?? 0) };
       const turns = handle.id === "turn:";
-      const round = turns || handle.id === "offset" || handle.id.startsWith("p:");
+      const round = turns || handle.id === "offset" || /^[pc]:/.test(handle.id);
       ctx.fillStyle = round && !turns ? VERTEX : GRIP;
       ctx.strokeStyle = INK;
       ctx.beginPath();
@@ -156,12 +160,35 @@ export function drawScene(ctx: CanvasRenderingContext2D, { doc, page, pane, zoom
     } else ctx.arc(p.x, p.y, 5, 0, Math.PI * 2);
     ctx.stroke();
   }
+  if ((s.tool.kind === "draw" && s.tool.markup === "link") || s.draft?.kind === "link") {
+    const boxes = s.markupsHidden ? [] : doc.present.markups.filter((markup) => markup.kind === "link" && markup.page === page).map((markup) => markup.points);
+    if (s.draft?.kind === "link" && s.draft.page === page && hover) boxes.push(draftPoints(s.draft, hover));
+    ctx.strokeStyle = ACCENT;
+    ctx.fillStyle = "#0a84d826";
+    ctx.lineWidth = 1;
+    for (const [a, b] of boxes) {
+      if (!b) continue;
+      const box = rectOf(toScreen(a!), toScreen(b));
+      ctx.fillRect(box.x, box.y, box.width, box.height);
+      ctx.strokeRect(box.x, box.y, box.width, box.height);
+    }
+  }
   if (hover && (s.tool.kind === "pan" || s.tool.kind === "select")) {
     const link = linkAt(page, hover.raw);
     if (link && inRect(link.rect, hover.raw)) {
       const a = toScreen(link.rect);
       ctx.fillStyle = "#0a84d826";
       ctx.fillRect(a.x, a.y, link.rect.width * zoom, link.rect.height * zoom);
+      const goal = link.url ?? doc.pages[(link.page ?? 0) - 1]?.label;
+      if (goal) {
+        ctx.font = "12px Roboto, sans-serif";
+        const text = goal.length > 90 ? `${goal.slice(0, 89)}…` : goal;
+        const top = a.y + link.rect.height * zoom + 4;
+        ctx.fillStyle = "#1b1b1b";
+        ctx.fillRect(a.x, top, ctx.measureText(text).width + 12, 20);
+        ctx.fillStyle = "#f0f0f0";
+        ctx.fillText(text, a.x + 6, top + 14);
+      }
     }
   }
 }

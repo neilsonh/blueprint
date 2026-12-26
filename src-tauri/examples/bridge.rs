@@ -25,6 +25,8 @@ fn answer(session: &Session, call: &Call) -> Result<Value, String> {
         "open" => value(session.open(&arg::<String>(a, "path")?)?),
         "bytes" => value(STANDARD.encode(session.bytes(id()?)?)),
         "inspect" => value(session.inspect(id()?)?),
+        "picture" => value(session.picture(id()?, arg(a, "object")?)?),
+        "overlay" => value(session.overlay(&arg::<Vec<_>>(a, "layers")?, &arg::<String>(a, "path")?)?),
         "close" => value(session.close(id()?)),
         "save" => value(session.save(id()?, arg::<Option<String>>(a, "path")?.as_deref(), &arg(a, "edits")?)?),
         "change_pages" => value(session.change_pages(id()?, &arg(a, "edits")?, &arg(a, "op")?)?),

@@ -1,10 +1,12 @@
 import { chooseTarget, backend, mac } from "../bridge";
 import { formatQuantity, quantityOf } from "../markup/measure";
-import { defaultStyle, LABELS, MEASURES, type MarkupKind } from "../markup/types";
+import { CUTTABLE, defaultStyle, LABELS, MEASURES, type MarkupKind } from "../markup/types";
+import { mapPoints } from "../markup/edit";
 import { copy, cut, duplicate, paste, selectAll } from "./clipboard";
-import { changePages, closeDoc, goToPage, insertPages, nextKey, openDialog, putMarkups, redo, record, removeMarkups, saveDoc, setSplit, travel, undo } from "./documents";
-import { activeDoc, activePage, fail, get, isDirty, scaleOf, selected, set, setSettings, type ChestItem, type PageDialog, type State } from "./store";
-import { setTool, STAMPS } from "./tools";
+import { changePages, closeDoc, copyPages, cutPages, goToPage, insertPages, nextKey, openDialog, putMarkups, redo, record, removeMarkups, saveDoc, setSplit, travel, undo } from "./documents";
+import { activeDoc, activePage, fail, get, pagesPicked, isDirty, scaleOf, selected, set, setSettings, type ChestItem, type PageDialog, type State } from "./store";
+import { pickPicture, setTool, STAMPS } from "./tools";
+import { lookForUpdate } from "./updates";
 
 export type Command = { id: string; label: string; keys?: string; run: () => void; on?: (s: State) => boolean; ready?: (s: State) => boolean; measure?: boolean; later?: boolean };
 
@@ -44,8 +46,17 @@ const draws = (markup: MarkupKind, keys?: string, measure = false): Command => (
   keys,
   measure,
   ready: hasDoc,
-  on: (s) => s.tool.kind === "draw" && s.tool.markup === markup && s.tool.preset?.id !== TYPEWRITER,
+  on: (s) => s.tool.kind === "draw" && s.tool.markup === markup && !s.tool.cutout && s.tool.preset?.id !== TYPEWRITER,
   run: () => setTool({ kind: "draw", markup }),
+});
+
+const cuts = (id: string, label: string, markup: "polygon" | "ellipse"): Command => ({
+  id,
+  label,
+  measure: true,
+  ready: (s) => !!activeDoc(s)?.present.markups.some((m) => CUTTABLE.has(m.kind)),
+  on: (s) => s.tool.kind === "draw" && !!s.tool.cutout && s.tool.markup === markup,
+  run: () => setTool({ kind: "draw", markup, cutout: true }),
 });
 
 const zoom = (kind: "in" | "out" | "fit") => set((s) => ({ zoomRequest: { pane: s.focused, kind, key: nextKey() } }));
@@ -55,7 +66,7 @@ const shift = (step: -1 | 1) => {
   const chosen = selected(get());
   const current = doc();
   if (!current || !chosen.length) return;
-  putMarkups(chosen.map((markup) => ({ ...markup, points: markup.points.map((p) => ({ x: p.x + step, y: p.y })) })));
+  putMarkups(chosen.map((markup) => mapPoints(markup, (p) => ({ x: p.x + step, y: p.y }))));
 };
 
 const quote = (value: string) => (/[",\n]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value);
@@ -128,6 +139,9 @@ export const COMMANDS: Command[] = [
   { id: "document.insertBlank", label: "Blank Pages…", keys: "mod+shift+n", ready: hasDoc, run: () => set({ dialog: { kind: "insert" } }) },
   { id: "document.insertPages", label: "Pages…", keys: "mod+shift+i", ready: hasDoc, run: () => void insertPages(activePage(get())) },
   { id: "document.extract", label: "Extract Pages…", keys: "mod+shift+x", ready: hasDoc, run: pagesDialog("extract") },
+  { id: "document.cutPages", label: "Cut Pages", ready: (s) => pagesPicked(s).length < (activeDoc(s)?.pages.length ?? 0), run: () => void cutPages(pagesPicked(get())) },
+  { id: "document.copyPages", label: "Copy Pages", ready: hasDoc, run: () => void copyPages(pagesPicked(get())) },
+  { id: "document.pastePages", label: "Paste Pages", ready: (s) => hasDoc(s) && s.pagesCopied, run: () => void changePages({ kind: "paste", after: pagesPicked(get()).at(-1)!, path: null }) },
   later("document.split", "Split Document…"),
   later("document.replace", "Replace Pages…", "mod+shift+y"),
   { id: "document.delete", label: "Delete Pages…", keys: "mod+shift+d", ready: (s) => (activeDoc(s)?.pages.length ?? 0) > 1, run: pagesDialog("delete") },
@@ -137,7 +151,7 @@ export const COMMANDS: Command[] = [
   later("document.headers", "Headers & Footers"),
   later("document.security", "Security…", "mod+l"),
   later("document.compare", "Compare Documents…"),
-  later("document.overlay", "Overlay Pages…"),
+  { id: "document.overlay", label: "Overlay Pages…", ready: hasDoc, run: () => set({ dialog: { kind: "overlay" } }) },
   { id: "document.ocr", label: "OCR…", keys: "mod+shift+o", ready: hasDoc, run: () => set({ dialog: { kind: "ocr" } }) },
   later("document.script", "Script…"),
   later("document.translate", "Translate Markups…"),
@@ -150,20 +164,20 @@ export const COMMANDS: Command[] = [
   { id: "tools.typewriter", label: "Typewriter", keys: "w", ready: hasDoc, on: (s) => s.tool.kind === "draw" && s.tool.preset?.id === TYPEWRITER, run: () => setTool({ kind: "draw", markup: "text", preset: typewriter() }) },
   later("tools.note", "Note", "n"),
   later("tools.eraser", "Eraser", "shift+e"),
-  later("tools.image", "Image"),
+  { id: "tools.image", label: "Image", ready: hasDoc, on: (s) => s.tool.kind === "draw" && s.tool.markup === "image", run: pickPicture },
   later("tools.snapshot", "Snapshot", "g"),
   later("tools.flag", "Flag", "shift+f"),
   later("tools.content", "PDF Content"),
   later("tools.sketch", "Sketch to Scale"),
   later("tools.form", "Form"),
   later("tools.signature", "Signature"),
-  later("tools.link", "Hyperlink", "shift+h"),
+  { ...draws("link", "shift+h"), id: "tools.link" },
   later("tools.attach", "File Attachment", "f"),
   { id: "tools.reuse", label: "Reuse", on: repeating, run: toggleReuse },
   { id: "measure.reuse", label: "Reuse", measure: true, on: repeating, run: toggleReuse },
   later("measure.radius3", "3-Point Radius", undefined, true),
-  later("measure.polygonCutout", "Polygon Cutout", undefined, true),
-  later("measure.ellipseCutout", "Ellipse Cutout", undefined, true),
+  cuts("measure.polygonCutout", "Polygon Cutout", "polygon"),
+  cuts("measure.ellipseCutout", "Ellipse Cutout", "ellipse"),
   later("measure.fill", "Dynamic Fill", "j", true),
   { id: "order.front", label: "Bring to Front", ready: hasSelection, run: () => reorder(true) },
   { id: "order.back", label: "Send to Back", ready: hasSelection, run: () => reorder(false) },
@@ -199,6 +213,7 @@ export const COMMANDS: Command[] = [
   { id: "tools.nudgeLeft", label: "Nudge Left", keys: "shift+ArrowLeft", ready: hasSelection, run: () => shift(-1) },
   { id: "tools.nudgeRight", label: "Nudge Right", keys: "shift+ArrowRight", ready: hasSelection, run: () => shift(1) },
   { id: "help.shortcuts", label: "Keyboard Shortcuts", run: () => set({ dialog: { kind: "shortcuts" } }) },
+  { id: "help.update", label: "Check for Updates…", run: () => void lookForUpdate(true) },
   { id: "help.author", label: "Your Name on Markups…", run: () => set({ dialog: { kind: "author" } }) },
 ];
 
@@ -284,7 +299,7 @@ export const MENUS: [string, MenuEntry[]][] = [
   ["Edit", ["edit.undo", "edit.redo", "-", "edit.cut", "edit.copy", "edit.paste", "edit.duplicate", "edit.delete", "-", "order.front", "order.back", "-", "edit.selectAll", "edit.find"]],
   ["View", ["view.pan", "view.select", "view.selectText", "view.zoom", "-", "view.zoomIn", "view.zoomOut", "view.fitPage", "view.fitWidth", "-", "view.first", "view.previous", "view.next", "view.last", "view.goto", "view.back", "view.forward", "-", "view.single", "view.splitVertical", "view.splitHorizontal", "-", "view.dim", "view.wheel", "view.snap"]],
   ["Document", [
-    "document.properties", "-", "document.setup", "document.rotate", { label: "Insert", entries: ["document.insertBlank", "document.insertPages"] }, "document.extract", "document.split", "document.replace", "document.delete", "document.crop", "document.number", "document.labels", "-",
+    "document.properties", "-", "document.setup", "document.rotate", "-", "document.cutPages", "document.copyPages", "document.pastePages", "-", { label: "Insert", entries: ["document.insertBlank", "document.insertPages"] }, "document.extract", "document.split", "document.replace", "document.delete", "document.crop", "document.number", "document.labels", "-",
     "document.headers", "document.security", "-", "document.compare", "document.overlay", "-", "document.ocr", "-", "document.script", "-", "document.translate", "document.colors", "-", "document.reduce", "document.repair", "document.archive", "-", "document.flatten", "document.unflatten",
   ]],
   ["Tools", [
@@ -294,5 +309,5 @@ export const MENUS: [string, MenuEntry[]][] = [
     "tools.sketch", "tools.form", "tools.signature", "-", "tools.link", "tools.attach", "-", { label: "Toolbars", entries: TOOLBAR_MENU }, "-", "tools.reuse",
   ]],
   ["Window", ["panel.files", "panel.thumbnails", "panel.bookmarks", "panel.chest", "-", "panel.properties", "panel.measurements", "panel.search", "-", "panel.list"]],
-  ["Help", ["help.shortcuts"]],
+  ["Help", ["help.shortcuts", "help.update"]],
 ];

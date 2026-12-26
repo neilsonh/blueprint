@@ -40,5 +40,12 @@
       "../node_modules/tesseract.js/LICENSE.md": "licenses/Tesseract.txt"
     },
     "fileAssociations": [{ "ext": ["pdf"], "name": "PDF document", "role": "Editor", "mimeType": "application/pdf" }]
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDRGMDI3ODIxNENFQzVEM0IKUldRN1hleE1JWGdDVC9rQ2xqU2NSa0ErZ0g1NllYN0VMSUY1RU1jcTJiYkRaakJDUTJ2N0dla1kK",
+      "endpoints": ["https://github.com/neilsonh/blueprint/releases/latest/download/latest.json"],
+      "windows": { "installMode": "passive" }
+    }
   }
 }

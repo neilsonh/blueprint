@@ -13,6 +13,7 @@ export type RenderJob = {
   background: string;
   priority: number;
   printing?: boolean;
+  bare?: boolean;
 };
 
 export type PageSize = { width: number; height: number; label: string };
@@ -178,6 +179,12 @@ export class PageRenderer {
 
   region(page: number, scale: number, area: Rect): Promise<ImageBitmap> {
     return this.backReady.then(() => this.back.render({ page, scale, offsetX: -area.x, offsetY: -area.y, width: area.width, height: area.height, background: PAPER, priority: PRIORITY.prefetch }).promise);
+  }
+
+  async bare(page: number): Promise<Picture> {
+    const { scale, job } = this.wholePage(page, OVERVIEW_SIDE, PRIORITY.prefetch);
+    await this.backReady;
+    return { scale, bitmap: await this.back.render({ ...job, bare: true }).promise };
   }
 
   private wholePage(page: number, side: number, priority: number) {

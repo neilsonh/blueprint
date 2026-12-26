@@ -1,7 +1,7 @@
 import type { PagePoint } from "../engine/geometry";
 
 export type MarkupKind =
-  | "text" | "callout" | "pen" | "highlight" | "texthighlight" | "stamp"
+  | "text" | "callout" | "pen" | "highlight" | "texthighlight" | "stamp" | "image" | "link"
   | "line" | "arrow" | "arc" | "polyline" | "dimension" | "rectangle" | "ellipse" | "polygon" | "cloud" | "cloudplus"
   | "length" | "polylength" | "area" | "perimeter" | "diameter" | "radius" | "angle" | "count" | "volume";
 
@@ -33,6 +33,9 @@ export type MarkupStyle = {
 export const STATUSES = ["None", "Accepted", "Rejected", "Cancelled", "Completed"] as const;
 export type Status = (typeof STATUSES)[number];
 
+export type Cutout = { round: boolean; points: PagePoint[] };
+export type LinkTarget = { url: string | null; page: number | null };
+
 export type Markup = {
   id: string;
   page: number;
@@ -49,6 +52,10 @@ export type Markup = {
   modified: string;
   locked: boolean;
   depth: number;
+  cutouts?: Cutout[];
+  picture?: string;
+  turns?: number;
+  target?: LinkTarget;
   style: MarkupStyle;
   source: number | null;
   native: boolean;
@@ -61,6 +68,8 @@ export const LABELS: Record<MarkupKind, string> = {
   highlight: "Highlight",
   texthighlight: "Text Highlight",
   stamp: "Stamp",
+  image: "Image",
+  link: "Hyperlink",
   line: "Line",
   arrow: "Arrow",
   arc: "Arc",
@@ -86,7 +95,9 @@ const set = (...kinds: MarkupKind[]): ReadonlySet<MarkupKind> => new Set(kinds);
 
 export const MEASURES = set("length", "polylength", "area", "perimeter", "diameter", "radius", "angle", "count", "volume");
 export const NEEDS_SCALE = set("length", "polylength", "area", "perimeter", "diameter", "radius", "volume");
-export const BOXES = set("rectangle", "ellipse", "cloud", "text", "stamp");
+export const BOXES = set("rectangle", "ellipse", "cloud", "text", "stamp", "image", "link");
+export const WHOLE = set("stamp", "text", "image", "link");
+export const CUTTABLE = set("area", "volume");
 export const VERTEX_DRAWN = set("polyline", "polygon", "polylength", "area", "perimeter", "volume");
 export const CLOSED = set("polygon", "area", "perimeter", "volume");
 export const FREEHAND = set("pen", "highlight");
@@ -121,6 +132,8 @@ const overrides: Partial<Record<MarkupKind, Partial<MarkupStyle>>> = {
   cloud: { lineWidth: 2 },
   cloudplus: { lineWidth: 2 },
   stamp: { lineWidth: 2, fontSize: 24, bold: true, align: "center" },
+  image: { lineWidth: 0 },
+  link: { color: "#0070c0", lineWidth: 0 },
   volume: { fill: "#0070c0", fillOpacity: 0.25, color: "#0070c0", textColor: "#0070c0" },
   count: { color: "#00a651", textColor: "#00a651" },
 };

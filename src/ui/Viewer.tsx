@@ -3,10 +3,11 @@ import { fit, pan, toPage, toScreen, zoomAt, type Camera } from "../engine/camer
 import { grow, type PagePoint, type Rect } from "../engine/geometry";
 import { PAPER, PRIORITY, RenderCancelled, type Picture, type Rendering } from "../engine/renderer";
 import { enterPage } from "../markup/paint";
+import { onPicture } from "../markup/pictures";
 import { writeCamera, readCamera } from "../state/cameras";
 import { focusPane, goToPage } from "../state/documents";
 import { get, paneDoc, set, useSlice, useStore, type Focus } from "../state/store";
-import { clickAt, cursorFor, hover as hoverTool, learnPage, move, press, release, selectUnder, type Input } from "../state/tools";
+import { clickAt, cursorFor, hover as hoverTool, learnPage, linkAt, move, press, release, selectUnder, type Input } from "../state/tools";
 import { Readings } from "./Readings";
 import { InlineEditor } from "./InlineEditor";
 import { drawScene } from "./scene";
@@ -63,6 +64,7 @@ export function Viewer({ pane }: { pane: number }) {
     let frame = 0;
     let disposed = false;
     let hovering: Input | null = null;
+    let linked = "";
     let overlayCamera = camera;
     setFailed(false);
     sharp.style.visibility = "hidden";
@@ -233,6 +235,7 @@ export function Viewer({ pane }: { pane: number }) {
     if (!ready) window.clearTimeout(sharpTimer), renderSharp();
     if (pane === get().focused) learnPage(pageNumber);
 
+    const stopPictures = onPicture(requestOverlay);
     const stopRepaint = renderer.onRepaint((page) => page === pageNumber && void loadBase(false));
 
     let seenFocus = wanted?.key;
@@ -299,7 +302,10 @@ export function Viewer({ pane }: { pane: number }) {
       if (!gesture || gesture.id !== event.pointerId) {
         container.style.cursor = held ? "grab" : cursorFor(input);
         if (get().focused === pane) hoverTool(input);
-        if (get().draft || get().tool.kind !== "pan") requestOverlay();
+        const link = linkAt(input.page, input.raw);
+        const under = link ? `${link.rect.x},${link.rect.y},${link.url},${link.page}` : "";
+        if (get().draft || get().tool.kind !== "pan" || under !== linked) requestOverlay();
+        linked = under;
         return;
       }
       if (Math.hypot(event.clientX - gesture.startX, event.clientY - gesture.startY) > CLICK_SLOP_PX) gesture.moved = true;
@@ -340,6 +346,7 @@ export function Viewer({ pane }: { pane: number }) {
     const onLeave = () => {
       if (gesture) return;
       hovering = null;
+      linked = "";
       requestOverlay();
     };
 
@@ -379,6 +386,7 @@ export function Viewer({ pane }: { pane: number }) {
     return () => {
       disposed = true;
       stopRepaint();
+      stopPictures();
       stopStore();
       observer.disconnect();
       window.clearTimeout(sharpTimer);

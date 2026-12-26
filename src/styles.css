@@ -49,7 +49,7 @@ input[type="checkbox"] { accent-color: var(--accent-bright); margin: 0; }
 .menu-bar { height: 28px; flex: none; background: var(--black); display: flex; align-items: center; padding-left: 6px; }
 .menu-bar.with-lights { padding-left: 78px; }
 .menus { display: flex; height: 100%; }
-.window-buttons { margin-left: auto; height: 100%; display: flex; }
+.window-buttons { height: 100%; display: flex; }
 .window-button { width: 46px; height: 100%; display: grid; place-items: center; }
 .window-button:hover { background: #333; }
 .window-button:last-child:hover { background: #c42b1c; color: #fff; }
@@ -363,3 +363,14 @@ kbd { font-family: inherit; }
 .print-reach canvas { position: absolute; }
 .print-pager { display: flex; align-items: center; justify-content: center; gap: 8px; margin-top: 10px; font-variant-numeric: tabular-nums; }
 .print-preview .hint { text-align: center; }
+.menu-end { margin-left: auto; height: 100%; display: flex; align-items: center; }
+.update { margin-right: 10px; }
+.link-goal { overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
+.choices input.grow { flex: 1; }
+.overlay-form { display: flex; flex-direction: column; gap: 12px; }
+.overlay-layers { margin: 0; padding: 0; border: 0; display: grid; gap: 6px; justify-items: start; }
+.overlay-layer { width: 100%; display: flex; align-items: center; gap: 6px; }
+.overlay-layer select { flex: 1 1 0; }
+.overlay-sheets { width: 100%; height: min(460px, 50vh); display: block; background: var(--canvas); border-radius: var(--radius); cursor: grab; touch-action: none; }
+.overlay-sheets:active { cursor: grabbing; }
+.overlay-sheets.aligning { cursor: crosshair; }

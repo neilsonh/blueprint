@@ -1,10 +1,12 @@
-import { backend, choosePdf, choosePdfs, chooseTarget, quit, type Edits, type PageOp } from "../bridge";
+import { backend, choosePdf, choosePdfs, chooseTarget, quit, type Edits, type OverlayLayer, type PageOp } from "../bridge";
 import type { Rect } from "../engine/geometry";
 import { PageRenderer } from "../engine/renderer";
 import type { SheetScale } from "../engine/scale";
 import { fromPdf, toPdf } from "../markup/pdf";
+import { keepPicture, pictureOf } from "../markup/pictures";
 import { NEEDS_SCALE, type Markup } from "../markup/types";
 import { readCamera } from "./cameras";
+import { restartUpdated } from "./updates";
 import { activeDoc, changeDoc, emptyPane, fail, get, isDirty, set, setSettings, type Doc, type Snapshot } from "./store";
 
 const HISTORY = 200;
@@ -24,6 +26,9 @@ async function inspect(id: number) {
   const loaded: Snapshot = { markups, scales, labels: null };
   changeDoc(id, { info, bookmarks: info.bookmarks, present: loaded, saved: loaded, past: [], future: [] });
   if (get().markupsHidden) hideNatives(get().docs.find((d) => d.id === id)!);
+  for (const { picture, source } of markups) {
+    if (picture && source !== null && !pictureOf(picture)) await backend.picture(id, source).then((data) => keepPicture(picture, data)).catch(() => {});
+  }
 }
 
 export async function openPath(path: string) {
@@ -69,6 +74,7 @@ export function showDoc(id: number) {
   set({
     panes: s.panes.map((pane, i) => (i === s.focused ? { docId: id, page: doc.page, back: [], forward: [] } : pane)),
     selection: [],
+    pickedPages: [],
     draft: null,
     preview: null,
     textRects: null,
@@ -81,7 +87,7 @@ export function showDoc(id: number) {
 export function focusPane(index: number) {
   if (get().focused === index) return;
   finishEditing();
-  set({ focused: index, selection: [], draft: null, preview: null, textRects: null, hits: [], activeHit: -1 });
+  set({ focused: index, pickedPages: [], selection: [], draft: null, preview: null, textRects: null, hits: [], activeHit: -1 });
 }
 
 export function setSplit(split: "none" | "vertical" | "horizontal") {
@@ -283,6 +289,7 @@ export async function changePages(op: PageOp) {
       docs: s.docs.map((d) => (d.id === doc.id ? { ...d, pages, fileLabels: pages.map((page) => page.label), renderer, info: null, present: BLANK, saved: BLANK, past: [], future: [], altered: true, page: follow(d.page), revision: d.revision + 1 } : d)),
       panes: s.panes.map((pane) => (pane.docId === doc.id ? { ...pane, page: follow(pane.page), back: [], forward: [] } : pane)),
       selection: [],
+      pickedPages: [],
       draft: null,
       busy: null,
       hits: [],
@@ -322,6 +329,20 @@ export async function createPdf(width: number, height: number, count: number) {
   if (!path) return;
   try {
     await backend.create(path, width, height, count);
+    await openPath(path);
+  } catch (error) {
+    fail(error);
+  }
+}
+
+export async function createOverlay(layers: OverlayLayer[]) {
+  const base = get().docs.find((doc) => doc.id === layers[0]?.id);
+  const path = base && (await chooseTarget(base.path.replace(/\.pdf$/i, "") + " Overlay.pdf"));
+  if (!path) return;
+  if (get().docs.some((doc) => doc.path === path)) return void set({ notice: "That PDF is open. Close it first, or pick another name." });
+  set({ busy: "Overlaying…", notice: null });
+  try {
+    await backend.overlay(layers, path);
     await openPath(path);
   } catch (error) {
     fail(error);
@@ -368,15 +389,15 @@ export function closeDoc(id: number) {
   finishEditing();
   const doc = get().docs.find((d) => d.id === id);
   if (!doc) return;
-  if (isDirty(doc)) set({ dialog: { kind: "unsaved", docIds: [id], quitting: false } });
+  if (isDirty(doc)) set({ dialog: { kind: "unsaved", docIds: [id], after: "close" } });
   else dropDoc(id);
 }
 
-export function mayQuit(): boolean {
+export function allSaved(after: "quit" | "update"): boolean {
   finishEditing();
   const dirty = get().docs.filter(isDirty);
   if (!dirty.length) return true;
-  set({ dialog: { kind: "unsaved", docIds: dirty.map((doc) => doc.id), quitting: true } });
+  set({ dialog: { kind: "unsaved", docIds: dirty.map((doc) => doc.id), after } });
   return false;
 }
 
@@ -386,7 +407,8 @@ export async function settleUnsaved(save: boolean) {
   set({ dialog: null });
   for (const id of dialog.docIds) {
     if (save && !(await saveDoc(id))) return;
-    if (!dialog.quitting) dropDoc(id);
+    if (dialog.after === "close") dropDoc(id);
   }
-  if (dialog.quitting) await quit();
+  if (dialog.after === "quit") await quit();
+  if (dialog.after === "update") await restartUpdated();
 }

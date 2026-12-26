@@ -6,6 +6,7 @@ import { open as pickFile, save as pickTarget } from "@tauri-apps/plugin-dialog"
 import type { PagePoint, Rect } from "./engine/geometry";
 import type { Ink, PrintArea } from "./engine/print";
 import type { SheetScale } from "./engine/scale";
+import type { LinkTarget } from "./markup/types";
 
 export type Matrix = [number, number, number, number, number, number];
 export type Handle = { id: number; path: string; name: string };
@@ -39,10 +40,14 @@ export type PdfAnnotation = {
   align: number;
   data: string | null;
   dataMatrix: Matrix | null;
+  picture: boolean;
+  target: LinkTarget;
 };
 export type DocumentInfo = { pages: PageInfo[]; bookmarks: Bookmark[]; annotations: PdfAnnotation[]; locked: boolean };
 export type Edits = { markups: object[]; removed: number[]; scales: Record<number, SheetScale | null>; labels: string[] | null };
 export type PageOp = { kind: "rotate"; pages: number[]; degrees: number } | { kind: "delete" | "flatten"; pages: number[] } | { kind: "insert"; after: number; width: number; height: number; count: number } | { kind: "paste"; after: number; path: string | null } | { kind: "ocr"; read: { page: number; words: { text: string; rect: Rect }[] }[] };
+
+export type OverlayLayer = { id: number; page: number; color: string; matrix: Matrix };
 
 export type PrintAreas = { portrait: PrintArea; landscape: PrintArea };
 export type Sides = "one" | "long" | "short";
@@ -101,6 +106,9 @@ export const backend = {
   create: (path: string, width: number, height: number, count: number) => call<void>("create", { path, width, height, count }),
   user: () => call<string>("user", {}),
   writeText: (path: string, content: string) => call<void>("write_text", { path, content }),
+  picture: (id: number, object: number) => call<string>("picture", { id, object }),
+  openLink: (url: string) => call<void>("open_link", { url }),
+  overlay: (layers: OverlayLayer[], path: string) => call<void>("overlay", { layers, path }),
   requested: () => (native ? call<string[]>("requested", {}) : Promise.resolve(new URLSearchParams(location.search).getAll("open"))),
 };
 
@@ -116,7 +124,7 @@ export async function choosePdf(): Promise<string | null> {
 }
 
 export async function chooseTarget(suggested: string, extension = "pdf"): Promise<string | null> {
-  if (!native) return null;
+  if (!native) return new URLSearchParams(location.search).get("save");
   return pickTarget({ defaultPath: suggested, filters: extension === "pdf" ? PDF : [{ name: extension.toUpperCase(), extensions: [extension] }] });
 }
 

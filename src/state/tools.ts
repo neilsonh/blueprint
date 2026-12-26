@@ -2,12 +2,16 @@ import { boundsOf, constrainOrtho, distance, inRect, rectOf, type PagePoint, typ
 import type { PageChars, PdfLink } from "../engine/renderer";
 import type { SnapIndex, SnapKind } from "../engine/snapping";
 import { caretAt, selectionRects, selectionText, wordAround } from "../engine/textSelect";
+import { backend } from "../bridge";
+import { cutoutsFit, ellipseCutout } from "../markup/cutouts";
 import { fitToText, handlesOf, moveBy, moveHandle, textBoxIndex } from "../markup/edit";
 import { graphicsOf } from "../markup/graphics";
 import { topmost } from "../markup/paint";
-import { CLOSED, createMarkup, FREEHAND, MEASURES, SNAPS, TEXTUAL, VERTEX_DRAWN, type Markup, type MarkupKind } from "../markup/types";
+import { pictureOf, sizeInPoints, takePicture } from "../markup/pictures";
+import { CLOSED, createMarkup, CUTTABLE, FREEHAND, MEASURES, SNAPS, TEXTUAL, VERTEX_DRAWN, type LinkTarget, type Markup, type MarkupKind } from "../markup/types";
 import { addMarkups, finishEditing, goToPage, putMarkups } from "./documents";
-import { activeDoc, get, scaleOf, selected, set, setSettings, styleFor, type ChestItem, type Draft, type LabelPlan, type Tool } from "./store";
+import { readCamera, readView } from "./cameras";
+import { fail, activeDoc, activePage, get, scaleOf, selected, set, setSettings, styleFor, type ChestItem, type Draft, type LabelPlan, type Tool } from "./store";
 
 export type Input = { pane: number; page: number; raw: PagePoint; zoom: number; shift: boolean; alt: boolean; toggle: boolean };
 export type Grip = "pan" | "tool" | "zoom" | null;
@@ -21,6 +25,7 @@ const TEXT_REACH = 6;
 const PEN_STEP_PX = 1.5;
 const RECENT_TOOLS = 12;
 
+const NO_ROOM = "A cutout has to fit inside one area or volume measurement, without crossing another cutout.";
 const DEFAULT_BOX = { width: 150, height: 22 };
 export const STAMPS = ["APPROVED", "REVIEWED", "REVISE AND RESUBMIT", "REJECTED", "FOR CONSTRUCTION", "NOT FOR CONSTRUCTION", "PRELIMINARY", "VOID", "AS BUILT", "DRAFT"];
 
@@ -53,8 +58,19 @@ function wantSnaps(page: number): SnapIndex | null {
   return known.snaps;
 }
 
+const sameRect = (a: Rect, b: Rect) => Math.abs(a.x - b.x) + Math.abs(a.y - b.y) + Math.abs(a.width - b.width) + Math.abs(a.height - b.height) < 1;
+
 export function linkAt(page: number, point: PagePoint): PdfLink | null {
-  return surroundings(page)?.links.find((link) => inRect(link.rect, point)) ?? null;
+  const doc = activeDoc(get());
+  const own = doc?.present.markups.find((markup) => markup.kind === "link" && markup.page === page && inRect(rectOf(markup.points[0]!, markup.points[1]!), point));
+  if (own) return { rect: rectOf(own.points[0]!, own.points[1]!), url: own.target?.url ?? null, page: own.target?.page ?? null };
+  const ours = doc?.info?.annotations.filter((note) => note.page === page && note.subtype === "Link") ?? [];
+  return surroundings(page)?.links.find((link) => inRect(link.rect, point) && !ours.some((note) => sameRect(note.rect, link.rect))) ?? null;
+}
+
+export function follow({ url, page }: LinkTarget) {
+  if (page) goToPage(page);
+  else if (url) void backend.openLink(url).catch(fail);
 }
 
 const fppOf = (page: number) => scaleOf(activeDoc(get()), page)?.feetPerPoint ?? null;
@@ -86,13 +102,58 @@ let lastClick = { at: 0, point: { x: 0, y: 0 } };
 export function setTool(tool: Tool, sticky = false) {
   finishDraft();
   finishEditing();
-  set({ tool, sticky, ...(get().markupsHidden && tool.kind === "draw" ? { notice: "Markups are hidden. Show them from the Markups List to see what you draw." } : {}), draft: null, snapped: null, textRects: null, preview: null, ...(tool.kind === "draw" || tool.kind === "calibrate" ? { selection: [] } : {}) });
+  set({ tool, sticky, ...(get().markupsHidden && tool.kind === "draw" ? { notice: "Markups are hidden. Show them from the Markups List to see what you draw." } : {}), draft: null, snapped: null, textRects: null, preview: null, ...((tool.kind === "draw" && !tool.cutout) || tool.kind === "calibrate" ? { selection: [] } : {}) });
+}
+
+export function pickPicture() {
+  const input = document.createElement("input");
+  input.type = "file";
+  input.accept = "image/png,image/jpeg,image/webp,image/bmp,image/gif";
+  input.onchange = () => {
+    const file = input.files?.[0];
+    if (file) takePicture(file).then((picture) => setTool({ kind: "draw", markup: "image", picture }), fail);
+  };
+  input.click();
+}
+
+export async function pastePicture(file: Blob) {
+  const doc = activeDoc(get());
+  const { focused } = get();
+  const page = activePage(get());
+  const [camera, view, size] = [readCamera(focused), readView(focused), doc?.pages[page - 1]];
+  if (!camera || !view || !size) return;
+  try {
+    const picture = await takePicture(file);
+    setTool({ kind: "draw", markup: "image", picture });
+    commit("image", page, pictureBox(picture, size, { x: (view.width / 2 - camera.x) / camera.zoom, y: (view.height / 2 - camera.y) / camera.zoom }));
+  } catch (error) {
+    fail(error);
+  }
+}
+
+export function pictureBox(picture: string, page: { width: number; height: number }, middle: PagePoint): PagePoint[] {
+  const { width, height } = sizeInPoints(picture, page);
+  return [{ x: middle.x - width / 2, y: middle.y - height / 2 }, { x: middle.x + width / 2, y: middle.y + height / 2 }];
+}
+
+function shaped(picture: string, from: PagePoint, to: PagePoint): PagePoint {
+  const bitmap = pictureOf(picture)!.bitmap;
+  const scale = Math.max(Math.abs(to.x - from.x) / bitmap.width, Math.abs(to.y - from.y) / bitmap.height);
+  return { x: from.x + bitmap.width * scale * (Math.sign(to.x - from.x) || 1), y: from.y + bitmap.height * scale * (Math.sign(to.y - from.y) || 1) };
+}
+
+const boxDrawn = (kind: Draft["kind"]) => kind === "rectangle" || kind === "ellipse" || kind === "cloud" || kind === "text" || kind === "link" || kind === "image";
+
+function boxCorner(kind: Draft["kind"], from: PagePoint, to: PagePoint, shift: boolean): PagePoint {
+  const { tool } = get();
+  if (kind === "image" && tool.kind === "draw" && tool.picture) return shift ? to : shaped(tool.picture, from, to);
+  return shift ? square(from, to) : to;
 }
 
 const holds = (kind: MarkupKind) => get().sticky || get().reuse || MEASURES.has(kind) || FREEHAND.has(kind);
 
 function remember(markup: Markup, preset?: ChestItem) {
-  if (preset) return;
+  if (preset || markup.kind === "image" || markup.kind === "link") return;
   const item: ChestItem = { id: crypto.randomUUID(), kind: markup.kind, subject: markup.subject, text: markup.kind === "stamp" ? markup.text : "", style: markup.style, set: "recent" };
   const same = (other: ChestItem) => other.kind === item.kind && other.text === item.text && JSON.stringify(other.style) === JSON.stringify(item.style);
   const { chest } = get().settings;
@@ -105,11 +166,34 @@ function make(kind: MarkupKind, page: number, points: PagePoint[]): Markup {
   const preset = s.tool.kind === "draw" ? s.tool.preset : undefined;
   const markup = createMarkup(kind, page, points, preset?.style ?? styleFor(s, kind), s.settings.author);
   if (preset) return { ...markup, text: preset.text, subject: preset.subject };
+  if (kind === "image" && s.tool.kind === "draw") return { ...markup, picture: s.tool.picture };
   return kind === "stamp" ? { ...markup, text: STAMPS[0]!, subject: "Stamp" } : markup;
+}
+
+function cutOut(page: number, points: PagePoint[], round: boolean) {
+  const { selection } = get();
+  const made = round ? ellipseCutout(points[0]!, points[1]!) : { round, points };
+  const owners = (activeDoc(get())?.present.markups ?? [])
+    .filter((markup) => markup.page === page && CUTTABLE.has(markup.kind) && !markup.locked)
+    .map((markup) => ({ ...markup, cutouts: [...(markup.cutouts ?? []), made] }))
+    .filter(cutoutsFit)
+    .reverse();
+  const owner = owners.find((markup) => selection.includes(markup.id)) ?? owners[0];
+  set({ draft: null, snapped: null, notice: owner ? null : NO_ROOM });
+  if (!owner) return;
+  putMarkups([owner]);
+  set({ selection: [owner.id] });
+}
+
+export function placeLink(markup: Markup) {
+  addMarkups([markup]);
+  set({ selection: [], ...(holds("link") ? {} : { tool: { kind: "pan" } }) });
 }
 
 function commit(kind: MarkupKind, page: number, points: PagePoint[], change: Partial<Markup> = {}) {
   const tool = get().tool;
+  if (tool.kind === "draw" && tool.cutout) return cutOut(page, points, kind === "ellipse");
+  if (kind === "link") return void set({ draft: null, dialog: { kind: "link", markup: make(kind, page, points), fresh: true } });
   const preset = tool.kind === "draw" ? tool.preset : undefined;
   const made = fitToText({ ...make(kind, page, points), ...change });
   const doc = activeDoc(get());
@@ -277,7 +361,7 @@ export function move(input: Input) {
   if (drag.kind === "handle") {
     drag.moved = true;
     const { snap } = get().settings;
-    const found = snap && !input.alt && drag.handle.startsWith("p:") && SNAPS.has(drag.original.kind) ? wantSnaps(input.page)?.find(input.raw, SNAP_PX / input.zoom) : null;
+    const found = snap && !input.alt && /^[pc]:/.test(drag.handle) && SNAPS.has(drag.original.kind) ? wantSnaps(input.page)?.find(input.raw, SNAP_PX / input.zoom) : null;
     set({ snapped: found ? { point: found.point, kind: found.kind } : null });
     return void set({ preview: [moveHandle(drag.original, drag.handle, found?.point ?? { x: input.raw.x + drag.slip.x, y: input.raw.y + drag.slip.y }, input.shift)] });
   }
@@ -319,9 +403,9 @@ export function draftPoints(draft: Draft, input: Input): PagePoint[] {
   const last = draft.points[draft.points.length - 1]!;
   const { kind } = draft;
   if (kind === "pen" || kind === "highlight") return draft.points;
-  const boxy = kind === "rectangle" || kind === "ellipse" || kind === "cloud" || kind === "text";
+  const boxy = boxDrawn(kind);
   let { point } = adjust(input, boxy ? undefined : last);
-  if (boxy && input.shift) point = square(first, point);
+  if (boxy) point = boxCorner(kind, first, point, input.shift);
   if (kind === "arc") return arcBetween(first, point);
   if (kind === "callout") return [first, ...boxAt(point)];
   if (kind === "cloudplus") return draft.stage === 0 ? [first, point, { x: point.x + 24, y: point.y + 24 }, { x: point.x + 24 + DEFAULT_BOX.width, y: point.y + 24 + DEFAULT_BOX.height }] : [...draft.points, ...boxAt(point)];
@@ -335,11 +419,11 @@ function releaseShape(input: Input, shape: Extract<Drag, { kind: "shape" }>) {
   const draft = get().draft;
   if (!draft) return;
   const { kind, page } = draft;
-  const boxy = kind === "rectangle" || kind === "ellipse" || kind === "cloud" || kind === "text";
+  const boxy = boxDrawn(kind);
   const anchor = draft.points[draft.points.length - 1]!;
   let { point } = adjust(input, boxy ? undefined : anchor);
-  if (boxy && input.shift) point = square(draft.points[0]!, point);
   const dragged = distance(shape.from, point) * input.zoom > DRAG_PX;
+  if (boxy && dragged) point = boxCorner(kind, draft.points[0]!, point, input.shift);
   const twice = !dragged && doubled(point, input.zoom);
 
   if (kind === "calibrate") {
@@ -350,6 +434,11 @@ function releaseShape(input: Input, shape: Extract<Drag, { kind: "shape" }>) {
   }
   if (kind === "stamp") return commit(kind, page, stampBox(make(kind, page, []), point));
   if (kind === "text" && shape.first && !dragged) return commit(kind, page, boxAt(point));
+  if (kind === "image" && !dragged) {
+    const { tool } = get();
+    const size = activeDoc(get())?.pages[page - 1];
+    return tool.kind === "draw" && tool.picture && size ? commit(kind, page, pictureBox(tool.picture, size, point)) : undefined;
+  }
   if (kind === "count") {
     if (twice) return finishDraft();
     return shape.first ? undefined : updateDraft({ points: [...draft.points, point] });
@@ -386,6 +475,7 @@ export function release(input: Input) {
   if (!current) return;
   if (current.kind === "move" || current.kind === "handle") {
     const preview = get().preview;
+    if (current.moved && preview?.some((markup) => !cutoutsFit(markup))) return void set({ preview: null, snapped: null, notice: NO_ROOM });
     if (current.moved && preview) putMarkups(preview.filter((markup) => !markup.locked).map((markup) => (current.kind === "handle" ? fitToText(markup) : markup)));
     set({ preview: null, snapped: null });
     if (!current.moved && doubled(input.raw, input.zoom)) editText();
@@ -464,19 +554,21 @@ export function clickAt(input: Input) {
   const s = get();
   if (s.tool.kind !== "pan" && s.tool.kind !== "select") return;
   const under = markupUnder(input);
+  if (under?.kind === "link" && s.tool.kind === "pan" && !input.toggle && !input.shift && under.target) return follow(under.target);
   if (under) {
     set({ selection: input.toggle || input.shift ? [...new Set([...s.selection, under.id])] : [under.id] });
     return;
   }
   const link = linkAt(input.page, input.raw);
-  if (link?.page) return goToPage(link.page);
+  if (link) return follow(link);
   if (s.selection.length) set({ selection: [] });
 }
 
 export function editText() {
   const markup = oneSelected();
   if (!markup || markup.locked) return;
-  if (textBoxIndex(markup) !== null || markup.kind === "dimension") set({ editing: markup.id });
+  if (markup.kind === "link") set({ dialog: { kind: "link", markup, fresh: false } });
+  else if (textBoxIndex(markup) !== null || markup.kind === "dimension") set({ editing: markup.id });
   else setSettings({ right: "properties" });
 }
 

@@ -278,7 +278,7 @@ async function render(module: WrappedPdfiumModule, job: RenderJob, generation: n
     runtime.setValue(pause + 8, 0, "i32");
     module.FPDFBitmap_FillRect(bitmap, 0, 0, job.width, job.height, packColor(job.background));
     deadline = performance.now() + SLICE_MS;
-    let status = module.FPDF_RenderPageBitmap_Start(bitmap, page, Math.round(job.offsetX), Math.round(job.offsetY), Math.round(width * job.scale), Math.round(height * job.scale), 0, FPDF_ANNOT | FPDF_REVERSE_BYTE_ORDER | (job.printing ? FPDF_PRINTING : 0), pause);
+    let status = module.FPDF_RenderPageBitmap_Start(bitmap, page, Math.round(job.offsetX), Math.round(job.offsetY), Math.round(width * job.scale), Math.round(height * job.scale), 0, (job.bare ? 0 : FPDF_ANNOT) | FPDF_REVERSE_BYTE_ORDER | (job.printing ? FPDF_PRINTING : 0), pause);
     while (status === RENDER_TOBECONTINUED) {
       await yieldToMessages();
       if (cancelled.delete(job.id) || generation !== opened) throw new Cancelled();

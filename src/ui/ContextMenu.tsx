@@ -4,9 +4,12 @@ import { create } from "zustand";
 import { canPaste, copy, cut, duplicate, paste } from "../state/clipboard";
 import { changePages, copyPages, cutPages, insertPages, putMarkups, removeMarkups, setLabels } from "../state/documents";
 import { activeDoc, get, selected, set, setSettings, type PageDialog } from "../state/store";
-import { editText, type Input } from "../state/tools";
+import { editText, follow, type Input } from "../state/tools";
 import { command, keysText, openLabels, reorder, runCommand } from "../state/commands";
+import { boundsOf } from "../engine/geometry";
+import { cutoutAt } from "../markup/cutouts";
 import { textBoxIndex } from "../markup/edit";
+import type { MarkupKind } from "../markup/types";
 import { ICONS } from "./glyphs";
 
 export type Entry = { label: string; run: () => void; disabled?: boolean; checked?: boolean; icon?: ReactNode; keys?: string; detail?: ReactNode; title?: string } | "-";
@@ -39,10 +42,10 @@ export function openPageMenu(x: number, y: number, pages: number[]) {
     from("document.setup"),
     from("measure.scale", () => set({ dialog: { kind: "scale", distance: null, pages } })),
     "-",
-    { label: "Cut Pages", run: () => void cutPages(pages), disabled: every },
-    { label: "Copy Pages", run: () => void copyPages(pages) },
+    { label: "Cut Pages", keys: "mod+x", run: () => void cutPages(pages), disabled: every },
+    { label: "Copy Pages", keys: "mod+c", run: () => void copyPages(pages) },
     unbuilt("Copy Page to Snapshot", "mod+alt+c"),
-    { label: "Paste Pages", run: () => void changePages({ kind: "paste", after: last, path: null }), disabled: !get().pagesCopied },
+    { label: "Paste Pages", keys: "mod+v", run: () => void changePages({ kind: "paste", after: last, path: null }), disabled: !get().pagesCopied },
     "-",
     unbuilt("Apply Stamp…"),
     "-",
@@ -69,10 +72,12 @@ export function openPageMenu(x: number, y: number, pages: number[]) {
   ]);
 }
 
+const KEEPS = { has: (kind: MarkupKind) => kind !== "image" && kind !== "link" };
+
 export function addToChest() {
   const { settings } = get();
-  const made = selected(get()).map((m) => ({ id: crypto.randomUUID(), kind: m.kind, subject: m.subject, text: m.text, style: m.style, set: "mine" as const }));
-  setSettings({ chest: [...settings.chest, ...made], left: "chest" });
+  const made = selected(get()).filter((m) => KEEPS.has(m.kind)).map((m) => ({ id: crypto.randomUUID(), kind: m.kind, subject: m.subject, text: m.text, style: m.style, set: "mine" as const }));
+  if (made.length) setSettings({ chest: [...settings.chest, ...made], left: "chest" });
 }
 
 export function setAsDefault() {
@@ -95,14 +100,30 @@ export function openContextMenu(x: number, y: number, input: Input) {
   }
   const locked = chosen.every((m) => m.locked);
   const one = chosen.length === 1 ? chosen[0]! : null;
+  const inCutout = one ? cutoutAt(one, input.raw) : -1;
+  const turn = (by: number) => {
+    const box = boundsOf(one!.points);
+    const middle = { x: box.x + box.width / 2, y: box.y + box.height / 2 };
+    putMarkups([{ ...one!, turns: ((one!.turns ?? 0) + by) % 4, points: [{ x: middle.x - box.height / 2, y: middle.y - box.width / 2 }, { x: middle.x + box.height / 2, y: middle.y + box.width / 2 }] }]);
+  };
+  const special: Entry[] = !one
+    ? []
+    : one.kind === "link"
+      ? [{ label: "Open Link", run: () => follow(one.target!), disabled: !one.target?.url && !one.target?.page }, { label: "Edit Hyperlink…", run: editText, disabled: locked }, "-"]
+      : one.kind === "image"
+        ? [{ label: "Rotate Clockwise", run: () => turn(1), disabled: locked }, { label: "Rotate Counterclockwise", run: () => turn(3), disabled: locked }, "-"]
+        : one.cutouts?.length
+          ? [{ label: "Delete Cutout", run: () => putMarkups([{ ...one, cutouts: one.cutouts!.filter((_, i) => i !== inCutout) }]), disabled: locked || inCutout < 0 }, { label: "Delete All Cutouts", run: () => putMarkups([{ ...one, cutouts: [] }]), disabled: locked }, "-"]
+          : [];
   showMenu(x, y, [
+    ...special,
     ...(one && textBoxIndex(one) !== null && !locked ? [{ label: "Edit Text", run: editText }, "-" as const] : []),
     { label: "Cut", run: cut, disabled: locked },
     { label: "Copy", run: copy },
     { label: "Duplicate", run: duplicate },
     { label: "Delete", run: () => removeMarkups(get().selection), disabled: locked },
     "-",
-    { label: "Add to Tool Chest", run: addToChest },
+    { label: "Add to Tool Chest", run: addToChest, disabled: chosen.every((m) => !KEEPS.has(m.kind)) },
     { label: "Set as Default", run: setAsDefault, disabled: !one },
     "-",
     { label: "Bring to Front", run: () => reorder(true) },

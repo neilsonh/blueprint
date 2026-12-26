@@ -244,3 +244,82 @@ fn copied_and_inserted_pages_bring_their_markups_and_names() {
     assert_eq!(info.annotations.iter().map(|note| note.page).collect::<Vec<_>>(), [4, 6]);
     assert_eq!(labels_in(&session.bytes(id).unwrap()), ["1", "2", "A-101", "A-102", "A-103", "A-102"]);
 }
+
+fn png(alpha: bool) -> String {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let mut out = Vec::new();
+    let mut encoder = png::Encoder::new(&mut out, 2, 1);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.write_header().unwrap().write_image_data(&[255, 0, 0, if alpha { 128 } else { 255 }, 0, 0, 255, 255]).unwrap();
+    STANDARD.encode(out)
+}
+
+fn pixels(data: &str) -> Vec<u8> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let mut reader = png::Decoder::new(std::io::Cursor::new(STANDARD.decode(data).unwrap())).read_info().unwrap();
+    let mut out = vec![0; reader.output_buffer_size().unwrap()];
+    reader.next_frame(&mut out).unwrap();
+    out
+}
+
+fn placed(kind: &str, extra: Value) -> Value {
+    let mut markup = json!({
+        "id": kind, "page": 1, "subtype": kind, "bounds": { "x": 50, "y": 40, "width": 80, "height": 40 }, "opacity": 1,
+        "created": "D:20260101000000Z", "modified": "D:20260101000000Z", "data": "{}", "ops": [],
+    });
+    markup.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+    markup
+}
+
+#[test]
+fn pictures_come_back_exactly_as_they_went_in() {
+    for (alpha, expected) in [(true, vec![255, 0, 0, 128, 0, 0, 255, 255]), (false, vec![255, 0, 0, 0, 0, 255])] {
+        let folder = tempdir().unwrap();
+        let path = drawing(folder.path(), 90, false);
+        let session = Session::default();
+        let id = session.open(path.to_str().unwrap()).unwrap().id;
+        let op = json!({ "op": "image", "picture": "p", "x": 50, "y": 40, "width": 80, "height": 40, "turns": 1, "alpha": 1 });
+        session.save(id, None, &edits(json!({ "markups": [placed("Stamp", json!({ "picture": png(alpha), "ops": [op] }))] }))).unwrap();
+        let again = session.open(path.to_str().unwrap()).unwrap().id;
+        let note = session.inspect(again).unwrap().annotations.remove(0);
+        assert!(note.picture);
+        assert_eq!(pixels(&session.picture(again, note.object).unwrap()), expected);
+    }
+}
+
+#[test]
+fn links_follow_their_page_when_pages_move() {
+    let folder = tempdir().unwrap();
+    let path = drawing(folder.path(), 0, false);
+    let session = Session::default();
+    let id = session.open(path.to_str().unwrap()).unwrap().id;
+    let links = json!({ "markups": [
+        placed("Link", json!({ "target": { "page": 3, "url": null } })),
+        placed("Link", json!({ "id": "web", "target": { "page": null, "url": "https://example.com/(a)" } })),
+    ] });
+    session.change_pages(id, &edits(links), &PageOp::Insert { after: 1, width: 100.0, height: 100.0, count: 2 }).unwrap();
+    let targets = |id| session.inspect(id).unwrap().annotations.into_iter().map(|note| (note.target.page, note.target.url)).collect::<Vec<_>>();
+    assert_eq!(targets(id), [(Some(5), None), (None, Some("https://example.com/(a)".to_string()))]);
+    session.change_pages(id, &Edits::default(), &PageOp::Delete { pages: vec![5] }).unwrap();
+    assert_eq!(targets(id)[0], (None, None));
+}
+
+#[test]
+fn an_overlay_is_one_page_with_a_layer_for_each_sheet() {
+    let folder = tempdir().unwrap();
+    let path = drawing(folder.path(), 90, true);
+    let session = Session::default();
+    let id = session.open(path.to_str().unwrap()).unwrap().id;
+    let target = folder.path().join("overlay.pdf");
+    let layer = |page: u32, color: &str| json!({ "id": id, "page": page, "color": color, "matrix": [1, 0, 0, 1, 0, 0] });
+    let layers = serde_json::from_value::<Vec<_>>(json!([layer(1, "#ff0000"), layer(2, "#0000ff"), layer(3, "#00a651")])).unwrap();
+    session.overlay(&layers, target.to_str().unwrap()).unwrap();
+    let made = session.open(target.to_str().unwrap()).unwrap().id;
+    let info = session.inspect(made).unwrap();
+    assert_eq!(info.pages.iter().map(|page| (page.width, page.height)).collect::<Vec<_>>(), [(400.0, 600.0)]);
+    let doc = Document::load(&target).unwrap();
+    let forms = doc.objects.values().filter(|object| object.as_stream().is_ok_and(|stream| matches!(stream.dict.get(b"Subtype"), Ok(Object::Name(name)) if name == b"Form"))).count();
+    assert_eq!(forms, 6);
+    let bad = serde_json::from_value::<Vec<_>>(json!([layer(9, "#ff0000")])).unwrap();
+    assert!(session.overlay(&bad, target.to_str().unwrap()).is_err());
+}

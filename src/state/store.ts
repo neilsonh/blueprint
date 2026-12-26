@@ -9,7 +9,7 @@ import type { SheetScale } from "../engine/scale";
 import type { SnapKind } from "../engine/snapping";
 import { defaultStyle, type Markup, type MarkupKind, type MarkupStyle } from "../markup/types";
 
-export type Tool = { kind: "pan" } | { kind: "select" } | { kind: "selectText" } | { kind: "zoom" } | { kind: "calibrate" } | { kind: "region"; labels: LabelPlan } | { kind: "draw"; markup: MarkupKind; preset?: ChestItem };
+export type Tool = { kind: "pan" } | { kind: "select" } | { kind: "selectText" } | { kind: "zoom" } | { kind: "calibrate" } | { kind: "region"; labels: LabelPlan } | { kind: "draw"; markup: MarkupKind; preset?: ChestItem; picture?: string; cutout?: boolean };
 export type Snapshot = { markups: Markup[]; scales: Record<number, SheetScale | null>; labels: string[] | null };
 export type LabelPlan = { from: "bookmarks" | "region"; regions: Region[]; pattern: string; pages: number[] | null };
 export type Place = { page: number; camera: Camera | null };
@@ -41,7 +41,8 @@ export type ChestItem = { id: string; kind: MarkupKind; subject: string; text: s
 export type LeftPanel = "files" | "thumbnails" | "bookmarks" | "chest";
 export type RightPanel = "properties" | "measurements" | "search";
 export type PageDialog = "rotate" | "extract" | "delete" | "flatten";
-export type Dialog = { kind: "scale"; distance: number | null; pages?: number[] } | { kind: "unsaved"; docIds: number[]; quitting: boolean } | { kind: "shortcuts" } | { kind: "goto" } | { kind: "author" } | { kind: "pages"; op: PageDialog; pages?: number[] } | { kind: "ocr"; pages?: number[] } | { kind: "print"; pages?: number[] } | { kind: "labels"; plan: LabelPlan } | { kind: "region"; plan: LabelPlan } | { kind: "rename"; page: number } | { kind: "insert"; after?: number } | { kind: "new" } | { kind: "document" } | { kind: "toolbars" };
+export type AfterSaving = "close" | "quit" | "update";
+export type Dialog = { kind: "scale"; distance: number | null; pages?: number[] } | { kind: "unsaved"; docIds: number[]; after: AfterSaving } | { kind: "link"; markup: Markup; fresh: boolean } | { kind: "overlay" } | { kind: "shortcuts" } | { kind: "goto" } | { kind: "author" } | { kind: "pages"; op: PageDialog; pages?: number[] } | { kind: "ocr"; pages?: number[] } | { kind: "print"; pages?: number[] } | { kind: "labels"; plan: LabelPlan } | { kind: "region"; plan: LabelPlan } | { kind: "rename"; page: number } | { kind: "insert"; after?: number } | { kind: "new" } | { kind: "document" } | { kind: "toolbars" };
 
 export type Settings = {
   author: string;
@@ -64,6 +65,7 @@ export type Settings = {
   columnWidths: Record<string, number>;
   hiddenColumns: string[];
   shut: string[];
+  reopen: string[];
 };
 
 type State = {
@@ -83,6 +85,8 @@ type State = {
   reuse: boolean;
   markupsHidden: boolean;
   pagesCopied: boolean;
+  pickedPages: number[];
+  update: { version: string; progress: number | null; ready: boolean } | null;
   focus: (Focus | null)[];
   zoomRequest: { pane: number; kind: "in" | "out" | "fit"; key: number } | null;
   snapped: { point: PagePoint; kind: SnapKind } | null;
@@ -119,6 +123,7 @@ const DEFAULTS: Settings = {
   columnWidths: {},
   hiddenColumns: ["label", "measured"],
   shut: [],
+  reopen: [],
 };
 
 function loadSettings(): Settings {
@@ -142,6 +147,8 @@ export const useStore = create<State>(() => ({
   reuse: false,
   markupsHidden: false,
   pagesCopied: false,
+  pickedPages: [],
+  update: null,
   selection: [],
   editing: null,
   draft: null,
@@ -174,6 +181,7 @@ export function setSettings(change: Partial<Settings>) {
 export const paneDoc = (state: State, pane = state.focused): Doc | null => state.docs.find((doc) => doc.id === state.panes[pane]?.docId) ?? null;
 export const activeDoc = (state: State) => paneDoc(state);
 export const activePage = (state: State) => state.panes[state.focused]?.page ?? 1;
+export const pagesPicked = (state: State) => (state.pickedPages.length ? [...state.pickedPages].sort((a, b) => a - b) : [activePage(state)]);
 export const scaleOf = (doc: Doc | null, page: number): SheetScale | null => doc?.present.scales[page] ?? null;
 export const isDirty = (doc: Doc) => doc.altered || doc.present !== doc.saved;
 export const styleFor = (state: State, kind: MarkupKind): MarkupStyle => state.settings.styles[kind] ?? defaultStyle(kind);

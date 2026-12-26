@@ -26,6 +26,21 @@ pub struct PageInfo {
     pub scale: Option<serde_json::Value>,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Target {
+    pub url: Option<String>,
+    pub page: Option<u32>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Layer {
+    pub id: u32,
+    pub page: u32,
+    pub color: String,
+    pub matrix: Matrix,
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct Bookmark {
     pub title: String,
@@ -63,6 +78,8 @@ pub struct PdfAnnotation {
     pub align: i64,
     pub data: Option<String>,
     pub data_matrix: Option<Matrix>,
+    pub picture: bool,
+    pub target: Target,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -114,6 +131,16 @@ pub enum Op {
         #[serde(default = "one")]
         alpha: f64,
     },
+    Image {
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+        #[serde(default)]
+        turns: i64,
+        #[serde(default = "one")]
+        alpha: f64,
+    },
 }
 
 fn one() -> f64 {
@@ -159,6 +186,8 @@ pub struct MarkupOut {
     pub modified: String,
     pub locked: bool,
     pub measure: Option<Measure>,
+    pub picture: Option<String>,
+    pub target: Option<Target>,
     pub ops: Vec<Op>,
     pub data: String,
 }

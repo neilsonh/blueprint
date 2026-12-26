@@ -1,5 +1,6 @@
 import { boundsOf, centroid, distance, polygonArea, polygonPerimeter, polylineLength, type PagePoint } from "../engine/geometry";
 import { formatLength } from "../engine/units";
+import { netArea } from "./cutouts";
 import type { Markup } from "./types";
 
 export type Circle = { center: PagePoint; radius: number };
@@ -36,8 +37,8 @@ export function quantityOf(markup: Markup, feetPerPoint: number | null): Quantit
   if (kind === "length") return { value: distance(points[0]!, points[1]!) * feetPerPoint, unit: "ft" };
   if (kind === "polylength") return { value: polylineLength(points) * feetPerPoint, unit: "ft" };
   if (kind === "perimeter") return { value: polygonPerimeter(points) * feetPerPoint, unit: "ft" };
-  if (kind === "area") return { value: polygonArea(points) * feetPerPoint ** 2, unit: "sf" };
-  if (kind === "volume") return { value: (polygonArea(points) * feetPerPoint ** 2 * markup.depth) / 27, unit: "cy" };
+  if (kind === "area") return { value: netArea(markup) * feetPerPoint ** 2, unit: "sf" };
+  if (kind === "volume") return { value: (netArea(markup) * feetPerPoint ** 2 * markup.depth) / 27, unit: "cy" };
   if (kind === "diameter" || kind === "radius") return { value: distance(points[0]!, points[1]!) * feetPerPoint, unit: "ft" };
   return null;
 }
@@ -84,7 +85,8 @@ export function readingsOf(markup: Markup, feetPerPoint: number | null): Reading
   const box = boundsOf(points);
   const sides: Reading[] = [["Width", formatLength(box.width * feet)], ["Height", formatLength(box.height * feet)], ["Perimeter", formatLength(polygonPerimeter(points) * feet)]];
   if (kind === "perimeter") return sides;
-  const area: Reading = ["Area", formatQuantity({ value: polygonArea(points) * feet ** 2, unit: "sf" })];
+  const area: Reading = ["Area", formatQuantity({ value: netArea(markup) * feet ** 2, unit: "sf" })];
+  if (markup.cutouts?.length) sides.push(["Cutouts", formatQuantity({ value: (polygonArea(points) - netArea(markup)) * feet ** 2, unit: "sf" })]);
   return kind === "area" ? [...sides, area] : [...sides, area, ["Depth", formatLength(markup.depth)], ["Volume", written]];
 }
 

@@ -3,9 +3,10 @@ import { useEffect } from "react";
 import { backend, onFiles, onQuit } from "./bridge";
 import { warmUp } from "./engine/renderer";
 import { commandFor, runCommand } from "./state/commands";
-import { mayQuit, openPath, openPaths } from "./state/documents";
+import { allSaved, openPath, openPaths } from "./state/documents";
 import { get, set, setSettings, useSlice } from "./state/store";
-import { cancelStep, finishDraft } from "./state/tools";
+import { cancelStep, finishDraft, pastePicture } from "./state/tools";
+import { lookForUpdate } from "./state/updates";
 import { BottomBar, fileName, MenuBar, PropertiesBar, Tabs, ToolBar } from "./ui/Bars";
 import { ContextMenu } from "./ui/ContextMenu";
 import { Dialogs } from "./ui/Dialogs";
@@ -24,9 +25,19 @@ function onKey(event: KeyboardEvent) {
   const command = commandFor(event);
   if (!command) return;
   if (typing(event.target) && (!(event.metaKey || event.ctrlKey) || TYPING_KEEPS.has(command.id))) return;
+  if (command.id === "edit.paste") return;
   event.preventDefault();
   if (!event.repeat || /^(view\.(next|previous|zoomIn|zoomOut)|edit\.(undo|redo)|tools\.)/.test(command.id)) runCommand(command.id);
 }
+
+function onPaste(event: ClipboardEvent) {
+  if (get().dialog || typing(event.target)) return;
+  const picture = [...(event.clipboardData?.files ?? [])].find((file) => file.type.startsWith("image/"));
+  if (picture) void pastePicture(picture);
+  else runCommand("edit.paste");
+}
+
+const RECHECK_MS = 6 * 60 * 60 * 1000;
 
 function Start() {
   const recents = useSlice((s) => s.settings.recents);
@@ -53,13 +64,20 @@ export function App() {
   const s = useSlice((st) => ({ any: st.docs.length > 0, split: st.split, notice: st.notice, busy: st.busy, boxing: st.tool.kind === "region", dropping: st.dropping }));
   useEffect(() => {
     warmUp();
-    void backend.requested().then(openPaths);
+    const { reopen } = get().settings;
+    if (reopen.length) setSettings({ reopen: [] });
+    void backend.requested().then((paths) => openPaths([...reopen, ...paths]));
+    void lookForUpdate(false);
+    const rechecking = window.setInterval(() => void lookForUpdate(false), RECHECK_MS);
     if (!get().settings.author) void backend.user().then((author) => setSettings({ author }), () => {});
-    const stops = [onFiles((paths) => void openPaths(paths), (dropping) => get().dropping !== dropping && set({ dropping })), onQuit(mayQuit)];
+    const stops = [onFiles((paths) => void openPaths(paths), (dropping) => get().dropping !== dropping && set({ dropping })), onQuit(() => allSaved("quit"))];
     window.addEventListener("keydown", onKey);
+    window.addEventListener("paste", onPaste);
     return () => {
       stops.forEach((stop) => stop());
+      window.clearInterval(rechecking);
       window.removeEventListener("keydown", onKey);
+      window.removeEventListener("paste", onPaste);
     };
   }, []);
   return (

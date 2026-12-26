@@ -8,7 +8,7 @@ import { createMarkup, LABELS } from "../markup/types";
 import { readCamera, readView, watchCamera } from "../state/cameras";
 import { runCommand, STAMP_ITEMS } from "../state/commands";
 import { goToPage, openPath } from "../state/documents";
-import { activeDoc, activePage, get, setSettings, useSlice, useStore, type ChestItem, type Doc, type LeftPanel } from "../state/store";
+import { activeDoc, activePage, get, set, setSettings, useSlice, useStore, type ChestItem, type Doc, type LeftPanel } from "../state/store";
 import { setTool, stampBox } from "../state/tools";
 import { fileName, ListToggle } from "./Bars";
 import { openPageMenu, showMenu } from "./ContextMenu";
@@ -165,12 +165,28 @@ function Region({ width, height }: { width: number; height: number }) {
   return <i ref={ref} className="region" />;
 }
 
+const PAGE_KEYS: Record<string, string> = { x: "document.cutPages", c: "document.copyPages", v: "document.pastePages" };
+let returning = false;
+
 function Thumbnails({ doc }: { doc: Doc }) {
   const width = useStore((s) => s.settings.thumbnailWidth);
   const page = useStore(activePage);
   const panel = useRef<HTMLDivElement>(null);
   const [room, setRoom] = useState(360);
-  const [chosen, setChosen] = useState<number[]>([]);
+  const chosen = useStore((s) => s.pickedPages);
+  const setChosen = (next: number[] | ((now: number[]) => number[])) => set((s) => ({ pickedPages: typeof next === "function" ? next(s.pickedPages) : next }));
+  useLayoutEffect(() => {
+    if (returning) panel.current?.focus({ preventScroll: true });
+    returning = false;
+  }, []);
+  const keys = (event: React.KeyboardEvent) => {
+    const id = (event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey ? PAGE_KEYS[event.key.toLowerCase()] : undefined;
+    if (!id || (id === "document.pastePages" && !get().pagesCopied)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    returning = id !== "document.copyPages";
+    runCommand(id);
+  };
   useLayoutEffect(() => {
     const observer = new ResizeObserver(() => panel.current && setRoom(panel.current.clientWidth - GAP));
     observer.observe(panel.current!);
@@ -203,7 +219,7 @@ function Thumbnails({ doc }: { doc: Doc }) {
   };
   return (
     <>
-      <div className="thumbnails" ref={panel} tabIndex={-1}>
+      <div className="thumbnails" ref={panel} tabIndex={-1} onKeyDown={keys}>
         <div style={{ height: list.getTotalSize(), position: "relative" }}>
           {list.getVirtualItems().map((row) => (
             <div key={row.key} className="thumbnail-row" style={{ transform: `translateY(${row.start}px)`, height: row.size, gridTemplateColumns: `repeat(${columns}, 1fr)` }}>

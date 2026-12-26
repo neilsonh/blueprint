@@ -44,13 +44,21 @@ jobs:
       - run: npm ci
       - run: rm -rf src-tauri/target/release/bundle
         shell: bash
-      - run: npx tauri build --bundles nsis
-      - run: mv src-tauri/target/release/bundle/nsis/*.exe Blueprint-Windows.exe
+      - run: npx tauri build --bundles nsis --config '{"bundle":{"createUpdaterArtifacts":true}}'
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ""
+      - run: |
+          mv src-tauri/target/release/bundle/nsis/*.exe Blueprint-Windows.exe
+          mv src-tauri/target/release/bundle/nsis/*.exe.sig Blueprint-Windows.exe.sig
         shell: bash
       - uses: actions/upload-artifact@v4
         with:
           name: Windows
-          path: Blueprint-Windows.exe
+          path: |
+            Blueprint-Windows.exe
+            Blueprint-Windows.exe.sig
           if-no-files-found: error
   release:
     if: startsWith(github.ref, 'refs/tags/')
@@ -62,7 +70,12 @@ jobs:
       - uses: actions/download-artifact@v4
         with:
           merge-multiple: true
-      - run: gh release create "$TAG" Blueprint-Windows.exe --repo "$GITHUB_REPOSITORY" --title "Blueprint ${TAG#v}" --notes ""
+      - run: |
+          jq -n --arg version "${TAG#v}" --arg url "https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/Blueprint-Windows.exe" --rawfile signature Blueprint-Windows.exe.sig \
+            '{version: $version, platforms: {"windows-x86_64": {url: $url, signature: $signature}}}' > latest.json
+        env:
+          TAG: ${{ github.ref_name }}
+      - run: gh release create "$TAG" Blueprint-Windows.exe latest.json --repo "$GITHUB_REPOSITORY" --title "Blueprint ${TAG#v}" --notes ""
         env:
           TAG: ${{ github.ref_name }}
           GH_TOKEN: ${{ github.token }}

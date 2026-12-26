@@ -8,6 +8,7 @@ import { formatQuantity, measureText, quantityOf, type Quantity } from "../marku
 import { ENDED, FILLABLE, LABELS, MEASURES, STATUSES, type Markup, type Status } from "../markup/types";
 import { runCommand } from "../state/commands";
 import { putMarkups, setScale } from "../state/documents";
+import { editText } from "../state/tools";
 import { clearSearch, highlightHits, search, showHit } from "../state/search";
 import { activeDoc, activePage, get, scaleOf, selected, setSettings, useSlice, useStore, type RightPanel } from "../state/store";
 import { addToChest, setAsDefault } from "./ContextMenu";
@@ -200,6 +201,12 @@ function Properties() {
           )}
         </fieldset>
       </Section>
+      {one?.kind === "link" && (
+        <Section id="link" title="Action">
+          <Field label={one.target?.url ? "Web Address" : "Page"}><span className="link-goal">{one.target?.url ?? activeDoc(get())?.pages[(one.target?.page ?? 0) - 1]?.label ?? "None"}</span></Field>
+          <div className="buttons"><button className="button" disabled={locked} onClick={editText}>Edit…</button></div>
+        </Section>
+      )}
       {one && (
         <Section id="layout" title="Layout">
           <fieldset className="fields" disabled={locked}>

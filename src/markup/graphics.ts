@@ -1,12 +1,13 @@
 import { boundsOf, distance, rectOf, type PagePoint, type Rect } from "../engine/geometry";
 import { formatLength } from "../engine/units";
 import { circleOf, circleThrough, labelPoint, measureText } from "./measure";
-import { CLOSED, MEASURES, SEGMENTED, type Ending, type FontName, type LineStyle, type Markup, type MarkupStyle } from "./types";
+import { CLOSED, MEASURES, SEGMENTED, type Cutout, type Ending, type FontName, type LineStyle, type Markup, type MarkupStyle } from "./types";
 
 export type Segment = ["M" | "L" | "C" | "Z", number[]];
 export type PathOp = { op: "path"; d: Segment[]; stroke?: string; fill?: string; width: number; dash: number[]; strokeAlpha: number; fillAlpha: number; multiply: boolean };
 export type TextOp = { op: "text"; x: number; y: number; angle: number; size: number; font: string; color: string; text: string; alpha: number };
-export type Op = PathOp | TextOp;
+export type ImageOp = { op: "image"; picture: string; x: number; y: number; width: number; height: number; turns: number; alpha: number };
+export type Op = PathOp | TextOp | ImageOp;
 
 const KAPPA = 0.5522847498;
 const CLOUD_ARC = 14;
@@ -101,6 +102,17 @@ function ovalPath(b: Rect): Segment[] {
 }
 
 const circlePath = (c: PagePoint, r: number) => ovalPath({ x: c.x - r, y: c.y - r, width: r * 2, height: r * 2 });
+
+const cutoutPath = ({ round, points }: Cutout): Segment[] => {
+  if (!round) return line(points, true);
+  const [center, u, v] = points as [PagePoint, PagePoint, PagePoint];
+  const at = (x: number, y: number) => ({ x: center.x + (u.x - center.x) * x + (v.x - center.x) * y, y: center.y + (u.y - center.y) * x + (v.y - center.y) * y });
+  return ovalPath({ x: -1, y: -1, width: 2, height: 2 }).map(([command, values]): Segment => {
+    const moved: number[] = [];
+    for (let i = 0; i + 1 < values.length; i += 2) moved.push(...Object.values(at(values[i]!, values[i + 1]!)));
+    return [command, moved];
+  });
+};
 
 function arcPath(center: PagePoint, radius: number, from: number, sweep: number, move = true): Segment[] {
   const steps = Math.max(1, Math.ceil(Math.abs(sweep) / (Math.PI / 2)));
@@ -234,6 +246,13 @@ function build(markup: Markup, feetPerPoint: number | null): Op[] {
   const [a, b, c, d] = points as [PagePoint, PagePoint, PagePoint, PagePoint];
 
   switch (kind) {
+    case "image": {
+      const box = rectOf(a, b);
+      ops.push({ op: "image", picture: markup.picture ?? "", ...box, turns: markup.turns ?? 0, alpha: style.opacity });
+      if (style.lineWidth > 0) path(boxPath(box));
+      break;
+    }
+    case "link":
     case "rectangle":
       path(boxPath(rectOf(a, b)), { fill });
       break;
@@ -352,7 +371,7 @@ function build(markup: Markup, feetPerPoint: number | null): Op[] {
       break;
     }
     default:
-      path(line(points, CLOSED.has(kind)), CLOSED.has(kind) && kind !== "perimeter" ? { fill } : {});
+      path([...line(points, CLOSED.has(kind)), ...(markup.cutouts ?? []).flatMap(cutoutPath)], CLOSED.has(kind) && kind !== "perimeter" ? { fill } : {});
       if (MEASURES.has(kind) && points.length > 1) label();
       if (SEGMENTED.has(kind)) segments();
   }
@@ -369,6 +388,8 @@ function boundsOfOps(ops: Op[]): Rect {
       const pad = op.stroke ? op.width / 2 : 0;
       for (const [, values] of op.d)
         for (let i = 0; i + 1 < values.length; i += 2) points.push({ x: values[i]! - pad, y: values[i + 1]! - pad }, { x: values[i]! + pad, y: values[i + 1]! + pad });
+    } else if (op.op === "image") {
+      points.push({ x: op.x, y: op.y }, { x: op.x + op.width, y: op.y + op.height });
     } else {
       const width = textWidth(op.text, op.font, op.size);
       const [cos, sin] = [Math.cos(op.angle), Math.sin(op.angle)];

@@ -309,7 +309,7 @@ pub fn paste(doc: &mut Document, mut source: Document, after: u32) -> Result<(),
     Ok(())
 }
 
-fn references(object: &Object, out: &mut Vec<ObjectId>) {
+pub fn references(object: &Object, out: &mut Vec<ObjectId>) {
     match object {
         Object::Reference(id) => out.push(*id),
         Object::Array(items) => items.iter().for_each(|item| references(item, out)),
@@ -338,13 +338,13 @@ fn put_in(doc: &mut Document, slot: &Slot, made: Vec<Object>) -> Result<(), Stri
     Ok(())
 }
 
-struct Destinations {
+pub struct Destinations {
     pages: HashMap<ObjectId, u32>,
     named: HashMap<Vec<u8>, Object>,
 }
 
 impl Destinations {
-    fn new(doc: &Document) -> Self {
+    pub fn new(doc: &Document) -> Self {
         let pages = doc.page_iter().enumerate().map(|(i, id)| (id, i as u32 + 1)).collect();
         let mut named = HashMap::new();
         if let Ok(catalog) = doc.catalog() {
@@ -372,7 +372,7 @@ impl Destinations {
         Self { pages, named }
     }
 
-    fn page(&self, doc: &Document, target: &Object, depth: usize) -> Option<u32> {
+    pub fn page(&self, doc: &Document, target: &Object, depth: usize) -> Option<u32> {
         if depth > 8 {
             return None;
         }

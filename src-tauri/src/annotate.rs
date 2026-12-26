@@ -1,5 +1,6 @@
-use crate::model::{Edits, MarkupOut, Matrix, Op, Point, Rect};
+use crate::model::{Edits, MarkupOut, Matrix, Op, Point, Rect, Target};
 use crate::pages::{apply, geometry, map_rect, name_pages};
+use crate::picture;
 use crate::read::annotation_refs;
 use lopdf::{Dictionary, Document, IncrementalDocument, Object, ObjectId, Stream, dictionary, text_string};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -104,6 +105,18 @@ impl Appearance {
                     _ => "n\n",
                 });
             }
+            Op::Image { x, y, width, height, turns, alpha } => {
+                self.state(*alpha, *alpha, false);
+                let (right, bottom) = (x + width, y + height);
+                let m = match turns.rem_euclid(4) {
+                    1 => [0.0, *height, *width, 0.0, *x, *y],
+                    2 => [-width, 0.0, 0.0, *height, right, *y],
+                    3 => [0.0, -height, -width, 0.0, right, bottom],
+                    _ => [*width, 0.0, 0.0, -height, *x, bottom],
+                };
+                let placed: Vec<String> = m.iter().map(|v| format!("{v:.3}")).collect();
+                let _ = writeln!(self.content, "{} cm /Picture Do", placed.join(" "));
+            }
             Op::Text { x, y, angle, size, font, color, text, alpha } => {
                 self.state(*alpha, *alpha, false);
                 self.color(color, "rg");
@@ -120,7 +133,7 @@ impl Appearance {
         self.content.push_str("Q\n");
     }
 
-    fn stream(self, bounds: &Rect, matrix: &Matrix) -> Stream {
+    fn stream(self, bounds: &Rect, matrix: &Matrix, picture: Option<ObjectId>) -> Stream {
         let mut states = Dictionary::new();
         for (key, state) in self.states {
             states.set(key, state);
@@ -129,13 +142,16 @@ impl Appearance {
         for (base, key) in self.fonts {
             fonts.set(key, dictionary! { "Type" => "Font", "Subtype" => "Type1", "BaseFont" => name(&base), "Encoding" => "WinAnsiEncoding" });
         }
-        let dict = dictionary! {
+        let mut dict = dictionary! {
             "Type" => "XObject",
             "Subtype" => "Form",
             "BBox" => reals([bounds.x, bounds.y, bounds.x + bounds.width, bounds.y + bounds.height]),
             "Matrix" => reals(*matrix),
             "Resources" => dictionary! { "ExtGState" => states, "Font" => fonts },
         };
+        if let (Some(id), Ok(Object::Dictionary(resources))) = (picture, dict.get_mut(b"Resources")) {
+            resources.set("XObject", dictionary! { "Picture" => id });
+        }
         let mut stream = Stream::new(dict, self.content.into_bytes());
         let _ = stream.compress();
         stream
@@ -155,6 +171,16 @@ fn measure(label: &str, feet_per_point: f64) -> Dictionary {
         "X" => format("ft", feet_per_point),
         "D" => format("ft", 1.0),
         "A" => format("sf", 1.0),
+    }
+}
+
+fn link(dict: &mut Dictionary, target: &Target, pages: &[ObjectId], width: f64) {
+    dict.set("Border", reals([0.0, 0.0, width]));
+    dict.set("H", "I");
+    if let Some(url) = &target.url {
+        dict.set("A", dictionary! { "Type" => "Action", "S" => "URI", "URI" => Object::string_literal(url.as_str()) });
+    } else if let Some(page) = target.page.and_then(|page| pages.get(page.checked_sub(1)? as usize)) {
+        dict.set("Dest", vec![(*page).into(), "Fit".into()]);
     }
 }
 
@@ -242,6 +268,7 @@ fn build(markup: &MarkupOut, page: ObjectId, m: &Matrix, appearance: ObjectId, b
 struct PageEdits<'a> {
     added: Vec<&'a MarkupOut>,
     scale: Option<&'a Option<serde_json::Value>>,
+    pages: &'a [ObjectId],
 }
 
 fn edit_page(prev: &Document, next: &mut Document, page: ObjectId, edits: &PageEdits, removed: &HashSet<u32>) -> Result<(), String> {
@@ -275,8 +302,16 @@ fn edit_page(prev: &Document, next: &mut Document, page: ObjectId, edits: &PageE
         for op in &markup.ops {
             appearance.draw(op);
         }
-        let form = next.add_object(appearance.stream(&bounds, &matrix));
-        refs.push(next.add_object(build(markup, page, &matrix, form, &bounds)).into());
+        let picture = markup.picture.as_ref().map(|data| picture::store(next, data)).transpose()?;
+        let form = next.add_object(appearance.stream(&bounds, &matrix, picture));
+        let mut note = build(markup, page, &matrix, form, &bounds);
+        if let Some(picture) = picture {
+            note.set("BPPicture", picture);
+        }
+        if markup.subtype == "Link" {
+            link(&mut note, markup.target.as_ref().unwrap_or(&Target::default()), edits.pages, markup.width);
+        }
+        refs.push(next.add_object(note).into());
     }
     dict.set("Annots", Object::Array(refs));
     if let Some(scale) = edits.scale {
@@ -311,11 +346,13 @@ pub fn apply_edits(bytes: &[u8], doc: &Document, edits: &Edits) -> Result<Vec<u8
     for markup in &edits.markups {
         by_page.entry(markup.page).or_default().push(markup);
     }
-    for (index, page) in doc.page_iter().enumerate() {
+    let pages: Vec<ObjectId> = doc.page_iter().collect();
+    for (index, page) in pages.iter().copied().enumerate() {
         let number = index as u32 + 1;
         let page_edits = PageEdits {
             added: by_page.remove(&number).unwrap_or_default(),
             scale: edits.scales.get(&number),
+            pages: &pages,
         };
         edit_page(doc, &mut next, page, &page_edits, &removed)?;
     }

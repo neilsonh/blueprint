@@ -6,10 +6,12 @@ import { formatLength, parseLength } from "../engine/units";
 import { command, COMMANDS, keysText, TOOLBARS } from "../state/commands";
 import { changePages, createPdf, extractPages, setLabels, setScale, settleUnsaved } from "../state/documents";
 import { bookmarkLabels, createLabels, readText, regionLabel, type ReadingJob } from "../state/reading";
-import { activeDoc, activePage, DEFAULT_TOOLBARS, get, set, setSettings, useSlice, useStore, type LabelPlan, type PageDialog } from "../state/store";
+import { activeDoc, activePage, DEFAULT_TOOLBARS, get, set, setSettings, useSlice, useStore, type AfterSaving, type LabelPlan, type PageDialog } from "../state/store";
 import { setTool } from "../state/tools";
 import { jumpTo } from "./Bars";
 import { ICONS } from "./glyphs";
+import { LinkDialog } from "./LinkDialog";
+import { OverlayDialog } from "./OverlayDialog";
 import { PrintDialog } from "./PrintDialog";
 import { NumberField } from "./StyleControls";
 
@@ -75,7 +77,7 @@ function ScaleDialog({ distance, pages }: { distance: number | null; pages?: num
   );
 }
 
-function UnsavedDialog({ docIds, quitting }: { docIds: number[]; quitting: boolean }) {
+function UnsavedDialog({ docIds, after }: { docIds: number[]; after: AfterSaving }) {
   const names = get().docs.filter((doc) => docIds.includes(doc.id)).map((doc) => doc.name);
   return (
     <Shell title={names.length === 1 ? "Save changes?" : `Save changes to ${names.length} files?`}>
@@ -84,7 +86,7 @@ function UnsavedDialog({ docIds, quitting }: { docIds: number[]; quitting: boole
         <button className="button" onClick={() => void settleUnsaved(false)}>Don't Save</button>
         <span className="spacer" />
         <button className="button" onClick={close}>Cancel</button>
-        <button className="button primary" autoFocus onClick={() => void settleUnsaved(true)}>{quitting ? "Save and Quit" : "Save"}</button>
+        <button className="button primary" autoFocus onClick={() => void settleUnsaved(true)}>{{ close: "Save", quit: "Save and Quit", update: "Save and Update" }[after]}</button>
       </div>
     </Shell>
   );
@@ -474,10 +476,12 @@ export function Dialogs() {
   switch (dialog?.kind) {
     case undefined: return null;
     case "scale": return <ScaleDialog distance={dialog.distance} pages={dialog.pages} />;
-    case "unsaved": return <UnsavedDialog {...dialog} />;
+    case "unsaved": return <UnsavedDialog docIds={dialog.docIds} after={dialog.after} />;
     case "goto": return <GoToDialog />;
     case "author": return <AuthorDialog />;
     case "pages": return <PagesDialog op={dialog.op} selected={dialog.pages} />;
+    case "link": return <LinkDialog markup={dialog.markup} fresh={dialog.fresh} />;
+    case "overlay": return <OverlayDialog />;
     case "print": return <PrintDialog selected={dialog.pages} />;
     case "ocr": return <OcrDialog selected={dialog.pages} />;
     case "labels": return <LabelsDialog plan={dialog.plan} />;

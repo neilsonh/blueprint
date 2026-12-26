@@ -2,7 +2,9 @@ import type { Matrix, PageInfo, PdfAnnotation } from "../bridge";
 import { rectOf, type PagePoint, type Rect } from "../engine/geometry";
 import type { SheetScale } from "../engine/scale";
 import { edgeToward, graphicsOf } from "./graphics";
+import { mapPoints } from "./edit";
 import { measureText } from "./measure";
+import { pictureOf } from "./pictures";
 import { BOXES, createMarkup, defaultStyle, ENDED, MEASURES, NEEDS_SCALE, type Align, type Ending, type Markup, type MarkupKind, type MarkupStyle } from "./types";
 
 const ALIGNS: Align[] = ["left", "center", "right"];
@@ -34,9 +36,13 @@ function restored(note: PdfAnnotation, page: PageInfo): Markup | null {
     const from = note.dataMatrix;
     const moved = from && from.some((value, i) => Math.abs(value - page.matrix[i]!) > 0.001);
     const back = moved ? invert(page.matrix) : null;
-    const points = moved && back ? saved.points.map((p) => apply(back, apply(from, p))) : saved.points;
     const style = saved.kind === "arrow" && !saved.style.end ? { ...saved.style, end: "arrow" as const } : saved.style;
-    return { ...saved, style, points, page: note.page, source: note.object, native: true };
+    const own: Markup = { ...saved, style, page: note.page, source: note.object, native: true, ...(saved.kind === "link" ? { target: note.target } : {}) };
+    if (!moved || !back) return own;
+    const here = (p: PagePoint) => apply(back, apply(from, p));
+    const [origin, along] = [here({ x: 0, y: 0 }), here({ x: 1, y: 0 })];
+    const turned = Math.round(Math.atan2(along.y - origin.y, along.x - origin.x) / (Math.PI / 2));
+    return { ...mapPoints(own, here), ...(own.kind === "image" ? { turns: ((own.turns ?? 0) + turned + 4) % 4 } : {}) };
   } catch {
     return null;
   }
@@ -135,6 +141,8 @@ const SUBTYPES: Record<MarkupKind, string> = {
   text: "FreeText",
   callout: "FreeText",
   stamp: "Stamp",
+  image: "Stamp",
+  link: "Link",
   pen: "Ink",
   highlight: "Ink",
   texthighlight: "Highlight",
@@ -161,6 +169,7 @@ const SUBTYPES: Record<MarkupKind, string> = {
 
 const INTENTS: Partial<Record<MarkupKind, string>> = {
   callout: "FreeTextCallout",
+  image: "StampImage",
   length: "LineDimension",
   polylength: "PolyLineDimension",
   area: "PolygonDimension",
@@ -172,6 +181,13 @@ const INTENTS: Partial<Record<MarkupKind, string>> = {
 const ENDINGS: Record<Ending, string> = { none: "None", arrow: "ClosedArrow", open: "OpenArrow", dot: "Circle" };
 
 const ascii = (json: string) => json.replace(/[\u007f-\uffff]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+
+function pictureData(markup: Markup): string | null {
+  if (markup.kind !== "image") return null;
+  const picture = pictureOf(markup.picture ?? "");
+  if (!picture) throw new Error("A picture in this PDF is still loading. Try again in a moment.");
+  return picture.data;
+}
 
 export function toPdf(markup: Markup, scale: SheetScale | null): object {
   const { kind, points, style } = markup;
@@ -211,6 +227,8 @@ export function toPdf(markup: Markup, scale: SheetScale | null): object {
     created: toPdfDate(markup.created),
     modified: toPdfDate(markup.modified),
     locked: markup.locked,
+    picture: pictureData(markup),
+    target: markup.target ?? null,
     measure: scale && NEEDS_SCALE.has(kind) ? { label: scale.label, feetPerPoint: scale.feetPerPoint } : null,
     ops,
     data: ascii(JSON.stringify(data)),

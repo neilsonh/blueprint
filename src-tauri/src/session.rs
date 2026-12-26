@@ -1,7 +1,7 @@
 use crate::annotate::apply_edits;
-use crate::model::{DocumentInfo, Edits, Handle, PageOp};
+use crate::model::{DocumentInfo, Edits, Handle, Layer, PageOp};
 use crate::pages::Origin;
-use crate::{flatten, ocr, pages, read};
+use crate::{flatten, ocr, overlay, pages, picture, read};
 use lopdf::{Document, Object, dictionary};
 use std::collections::HashMap;
 use std::fs;
@@ -118,6 +118,17 @@ impl Session {
 
     pub fn bytes(&self, id: u32) -> Outcome<Vec<u8>> {
         Ok(self.get(id)?.bytes.to_vec())
+    }
+
+    pub fn picture(&self, id: u32, object: u32) -> Outcome<String> {
+        let opened = self.get(id)?;
+        picture::read(opened.document()?, object)
+    }
+
+    pub fn overlay(&self, layers: &[Layer], path: &str) -> Outcome<()> {
+        let opened = layers.iter().map(|layer| self.get(layer.id)).collect::<Outcome<Vec<_>>>()?;
+        let sheets = opened.iter().zip(layers).map(|(opened, layer)| Ok((opened.document()?, layer))).collect::<Outcome<Vec<_>>>()?;
+        write_safely(Path::new(path), &saved(&mut overlay::build(&sheets)?)?)
     }
 
     pub fn close(&self, id: u32) {

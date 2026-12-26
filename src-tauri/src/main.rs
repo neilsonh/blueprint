@@ -1,11 +1,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use blueprint_core::model::{DocumentInfo, Edits, Handle, PageOp};
+use blueprint_core::model::{DocumentInfo, Edits, Handle, Layer, PageOp};
 use blueprint_core::print::{Band, Job, Printer, PrinterName, Printing, Started, Step};
 use blueprint_core::session::Session;
 use std::sync::Mutex;
 use tauri::ipc::{InvokeBody, Request, Response};
-use tauri::{Emitter, Manager, RunEvent, State};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
+use tauri_plugin_opener::OpenerExt;
 
 #[derive(Default)]
 struct Requested(Mutex<Vec<String>>);
@@ -25,6 +26,25 @@ fn bytes(session: State<Session>, id: u32) -> Outcome<Response> {
 #[tauri::command(async)]
 fn inspect(session: State<Session>, id: u32) -> Outcome<DocumentInfo> {
     session.inspect(id)
+}
+
+#[tauri::command(async)]
+fn picture(session: State<Session>, id: u32, object: u32) -> Outcome<String> {
+    session.picture(id, object)
+}
+
+#[tauri::command(async)]
+fn overlay(session: State<Session>, layers: Vec<Layer>, path: String) -> Outcome<()> {
+    session.overlay(&layers, &path)
+}
+
+#[tauri::command(async)]
+fn open_link(app: AppHandle, url: String) -> Outcome<()> {
+    let scheme = url.split_once(':').map(|(scheme, _)| scheme.to_lowercase()).unwrap_or_default();
+    if !["http", "https", "mailto"].contains(&scheme.as_str()) {
+        return Err("Blueprint only opens web and email links.".into());
+    }
+    app.opener().open_url(url, None::<&str>).map_err(|error| error.to_string())
 }
 
 #[tauri::command(async)]
@@ -129,10 +149,12 @@ fn main() {
     let launched: Vec<String> = std::env::args().skip(1).filter(|arg| arg.to_lowercase().ends_with(".pdf")).collect();
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(Session::default())
         .manage(Printing::default())
         .manage(Requested(Mutex::new(launched)))
-        .invoke_handler(tauri::generate_handler![open, bytes, inspect, close, save, change_pages, copy_pages, extract, printable, printers, printer, printer_properties, start_print, print_step, print_strip, cancel_print, create, user, write_text, requested])
+        .invoke_handler(tauri::generate_handler![open, bytes, inspect, picture, overlay, open_link, close, save, change_pages, copy_pages, extract, printable, printers, printer, printer_properties, start_print, print_step, print_strip, cancel_print, create, user, write_text, requested])
         .build(tauri::generate_context!())
         .expect("Blueprint could not start");
     app.run(|handle, event| {

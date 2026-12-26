@@ -1,6 +1,9 @@
 import { boundsOf, constrainOrtho, rectOf, type PagePoint, type Rect } from "../engine/geometry";
+import { moveCutout } from "./cutouts";
 import { dimensionLine, textHeight } from "./graphics";
 import { BOXES, TURNS, type Markup } from "./types";
+
+export const mapPoints = (markup: Markup, move: (p: PagePoint) => PagePoint): Markup => ({ ...markup, points: markup.points.map(move), ...(markup.cutouts ? { cutouts: markup.cutouts.map((cutout) => ({ ...cutout, points: cutout.points.map(move) })) } : {}) });
 
 export type Handle = { id: string; at: PagePoint; cursor: string; out?: PagePoint };
 
@@ -21,6 +24,7 @@ const around = (points: PagePoint[]): Handle[] => {
   return [...placed, { id: "turn:", at: { x: box.x + box.width / 2, y: box.y }, out: { x: 0, y: -TURN_REACH }, cursor: "grab" }];
 };
 const pointHandle = (at: PagePoint, i: number): Handle => ({ id: `p:${i}`, at, cursor: "crosshair" });
+const cutoutHandles = (markup: Markup): Handle[] => (markup.cutouts ?? []).flatMap((cutout, n) => cutout.points.map((at, i): Handle => ({ id: `c:${n}.${i}`, at, cursor: cutout.round && i === 0 ? "move" : "crosshair" })));
 
 export function handlesOf(markup: Markup): Handle[] {
   const { kind, points } = markup;
@@ -28,7 +32,7 @@ export function handlesOf(markup: Markup): Handle[] {
   if (BOXES.has(kind)) return boxHandles("0", rectOf(points[0]!, points[1]!));
   if (kind === "callout") return [pointHandle(points[0]!, 0), ...boxHandles("1", rectOf(points[1]!, points[2]!))];
   if (kind === "cloudplus") return [...boxHandles("0", rectOf(points[0]!, points[1]!)), ...boxHandles("2", rectOf(points[2]!, points[3]!))];
-  if (TURNS.has(kind)) return [...around(points), ...(kind === "pen" || kind === "highlight" ? [] : points.map(pointHandle))];
+  if (TURNS.has(kind)) return [...around(points), ...(kind === "pen" || kind === "highlight" ? [] : points.map(pointHandle)), ...cutoutHandles(markup)];
   if (kind === "length" || kind === "dimension") {
     const dim = dimensionLine(points);
     return [pointHandle(points[0]!, 0), pointHandle(points[1]!, 1), { id: "offset", at: { x: (dim.from.x + dim.to.x) / 2, y: (dim.from.y + dim.to.y) / 2 }, cursor: "move" }];
@@ -64,13 +68,19 @@ export function moveHandle(markup: Markup, handle: string, to: PagePoint, shift:
     const raw = Math.atan2(to.y - middle.y, to.x - middle.x) + Math.PI / 2;
     const angle = shift ? (Math.round(raw / TURN_STEP) * TURN_STEP) : raw;
     const [cos, sin] = [Math.cos(angle), Math.sin(angle)];
-    return { ...markup, points: points.map((p) => ({ x: middle.x + (p.x - middle.x) * cos - (p.y - middle.y) * sin, y: middle.y + (p.x - middle.x) * sin + (p.y - middle.y) * cos })) };
+    return mapPoints(markup, (p) => ({ x: middle.x + (p.x - middle.x) * cos - (p.y - middle.y) * sin, y: middle.y + (p.x - middle.x) * sin + (p.y - middle.y) * cos }));
   }
   if (prefix === "all") {
     const box = boundsOf(points);
     const next = stretch(box, rest, to, shift);
     const [sx, sy] = [box.width ? next.width / box.width : 1, box.height ? next.height / box.height : 1];
-    return { ...markup, points: points.map((p) => ({ x: next.x + (p.x - box.x) * sx, y: next.y + (p.y - box.y) * sy })) };
+    return mapPoints(markup, (p) => ({ x: next.x + (p.x - box.x) * sx, y: next.y + (p.y - box.y) * sy }));
+  }
+  if (prefix === "c") {
+    const [n, i] = rest.split(".").map(Number) as [number, number];
+    const cutouts = [...markup.cutouts!];
+    cutouts[n] = moveCutout(cutouts[n]!, i, to);
+    return { ...markup, cutouts };
   }
   if (prefix === "p") {
     const index = Number(rest);
@@ -84,7 +94,7 @@ export function moveHandle(markup: Markup, handle: string, to: PagePoint, shift:
     return { ...markup, points };
   }
   const at = Number(prefix);
-  const [a, b] = opposite(stretch(rectOf(points[at]!, points[at + 1]!), rest, to, shift));
+  const [a, b] = opposite(stretch(rectOf(points[at]!, points[at + 1]!), rest, to, markup.kind === "image" ? !shift : shift));
   points[at] = a;
   points[at + 1] = b;
   return { ...markup, points };
@@ -98,7 +108,7 @@ export function withOffset(a: PagePoint, b: PagePoint, offset: number): PagePoin
 
 export function moveBy(markup: Markup, dx: number, dy: number): Markup {
   if (markup.locked) return markup;
-  return { ...markup, points: markup.points.map((p) => ({ x: p.x + dx, y: p.y + dy })) };
+  return mapPoints(markup, (p) => ({ x: p.x + dx, y: p.y + dy }));
 }
 
 export function textBoxIndex(markup: Markup): number | null {
@@ -124,5 +134,5 @@ export function placeBounds(markup: Markup, change: Partial<Rect>): Markup {
   const box = boundsOf(markup.points);
   const next = { ...box, ...change };
   const [sx, sy] = [box.width ? next.width / box.width : 1, box.height ? next.height / box.height : 1];
-  return { ...markup, points: markup.points.map((p) => ({ x: next.x + (p.x - box.x) * sx, y: next.y + (p.y - box.y) * sy })) };
+  return mapPoints(markup, (p) => ({ x: next.x + (p.x - box.x) * sx, y: next.y + (p.y - box.y) * sy }));
 }

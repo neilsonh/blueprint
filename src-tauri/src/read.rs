@@ -1,8 +1,9 @@
-use crate::model::{Matrix, PdfAnnotation, Point, Rect};
-use crate::pages::{apply, bounds, geometry, invert, number, numbers, text};
+use crate::model::{Matrix, PdfAnnotation, Point, Rect, Target};
+use crate::pages::{Destinations, apply, bounds, geometry, invert, number, numbers, text};
 use lopdf::{Dictionary, Document, Object, ObjectId};
 
-const EDITABLE: [&str; 9] = ["FreeText", "Line", "Square", "Circle", "Polygon", "PolyLine", "Highlight", "Ink", "Stamp"];
+const EDITABLE: [&str; 10] = ["FreeText", "Line", "Square", "Circle", "Polygon", "PolyLine", "Highlight", "Ink", "Stamp", "Link"];
+const OURS_ONLY: [&str; 2] = ["Stamp", "Link"];
 const HIDDEN: i64 = 2;
 const RECT_TOLERANCE: f64 = 0.01;
 
@@ -55,9 +56,17 @@ fn endings(doc: &Document, dict: &Dictionary) -> (bool, bool) {
     }
 }
 
-fn read_one(doc: &Document, dict: &Dictionary, object: u32, page: u32, m: &Matrix) -> Option<PdfAnnotation> {
+fn target(doc: &Document, dict: &Dictionary, destinations: &Destinations) -> Target {
+    let action = dict.get_deref(b"A", doc).ok().and_then(|action| action.as_dict().ok());
+    let url = action.map(|action| text(doc, action, b"URI")).filter(|url| !url.is_empty());
+    let page = dict.get(b"Dest").ok().and_then(|dest| destinations.page(doc, dest, 0));
+    Target { url, page }
+}
+
+fn read_one(doc: &Document, dict: &Dictionary, object: u32, page: u32, m: &Matrix, destinations: &Destinations) -> Option<PdfAnnotation> {
     let subtype = text(doc, dict, b"Subtype");
-    if !EDITABLE.contains(&subtype.as_str()) {
+    let ours_only = OURS_ONLY.contains(&subtype.as_str());
+    if !EDITABLE.contains(&subtype.as_str()) || (ours_only && !dict.has(b"BPData")) {
         return None;
     }
     let flags = dict.get_deref(b"F", doc).ok().and_then(number).unwrap_or(0.0) as i64;
@@ -71,7 +80,7 @@ fn read_one(doc: &Document, dict: &Dictionary, object: u32, page: u32, m: &Matri
         && same_rect(&raw_rect, &array(doc, dict, b"BPRect"))
         && text(doc, dict, b"M") == text(doc, dict, b"BPModified")
         && text(doc, dict, b"Contents") == text(doc, dict, b"BPContents");
-    if subtype == "Stamp" && !untouched {
+    if ours_only && !untouched {
         return None;
     }
     let line = array(doc, dict, b"L");
@@ -112,12 +121,15 @@ fn read_one(doc: &Document, dict: &Dictionary, object: u32, page: u32, m: &Matri
         align: dict.get_deref(b"Q", doc).ok().and_then(number).unwrap_or(0.0) as i64,
         data: untouched.then_some(own),
         data_matrix: <Matrix>::try_from(matrix).ok(),
+        picture: dict.has(b"BPPicture"),
+        target: if subtype == "Link" { target(doc, dict, destinations) } else { Target::default() },
         subtype,
     })
 }
 
 pub fn annotations(doc: &Document) -> Vec<PdfAnnotation> {
     let mut out = Vec::new();
+    let destinations = Destinations::new(doc);
     for (index, page) in doc.page_iter().enumerate() {
         let refs = annotation_refs(doc, page);
         if refs.is_empty() {
@@ -128,7 +140,7 @@ pub fn annotations(doc: &Document) -> Vec<PdfAnnotation> {
         for entry in refs {
             let Object::Reference(id) = entry else { continue };
             let Ok(dict) = doc.get_dictionary(id) else { continue };
-            out.extend(read_one(doc, dict, id.0, index as u32 + 1, &to_display));
+            out.extend(read_one(doc, dict, id.0, index as u32 + 1, &to_display, &destinations));
         }
     }
     out

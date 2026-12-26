@@ -2,12 +2,14 @@ import { CaretDown, CaretRight, Check, X } from "@phosphor-icons/react";
 import { Menubar } from "radix-ui";
 import { useEffect, useState } from "react";
 import { mac, native, onMaximized, windowButtons, windows } from "../bridge";
+import { findPage } from "../engine/pages";
 import { amountsOf, formatQuantity, type Quantity } from "../markup/measure";
 import { LABELS, type MarkupKind } from "../markup/types";
 import { command, keysText, MENUS, runCommand, STAMP_ITEMS, TOOLBAR_MENU, TOOLBARS, type Command, type MenuEntry } from "../state/commands";
 import { closeDoc, goToPage, openPath, showDoc } from "../state/documents";
 import { activeDoc, activePage, get, isDirty, scaleOf, selected, set, setSettings, useSlice, useStore } from "../state/store";
 import { setTool } from "../state/tools";
+import { installUpdate } from "../state/updates";
 import { Chevron, ICONS, ListLines, PageIcon } from "./glyphs";
 import { addToChest, commandEntries, setAsDefault, showMenu } from "./ContextMenu";
 import { StyleStrip, useStyleTarget } from "./StyleControls";
@@ -47,9 +49,19 @@ export function MenuBar() {
           </Menubar.Menu>
         ))}
       </Menubar.Root>
-      {windows && <WindowButtons />}
+      <div className="menu-end">
+        <UpdateButton />
+        {windows && <WindowButtons />}
+      </div>
     </div>
   );
+}
+
+function UpdateButton() {
+  const update = useStore((s) => s.update);
+  if (!update) return null;
+  const label = update.ready ? "Restart to Update" : update.progress !== null ? `Downloading ${Math.round(update.progress * 100)}%` : `Update to ${update.version}`;
+  return <button className="button primary small update" disabled={update.progress !== null && !update.ready} onClick={() => void installUpdate()}>{label}</button>;
 }
 
 function WindowButtons() {
@@ -338,13 +350,8 @@ function PageField() {
 
 export function jumpTo(text: string): boolean {
   const doc = activeDoc(get());
-  const wanted = text.trim().toLowerCase();
-  if (!doc || !wanted) return false;
-  const exact = doc.pages.findIndex((page) => page.label.toLowerCase() === wanted);
-  const number = Number(wanted);
-  const partial = doc.pages.findIndex((page) => page.label.toLowerCase().startsWith(wanted));
-  const target = exact >= 0 ? exact + 1 : Number.isInteger(number) && number >= 1 && number <= doc.pages.length ? number : partial + 1;
-  if (target < 1) return false;
+  const target = doc && findPage(doc.pages, text);
+  if (!target) return false;
   goToPage(target);
   return true;
 }

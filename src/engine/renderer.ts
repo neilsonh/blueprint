@@ -139,6 +139,12 @@ export class PrintSource {
     return this.answered(await this.lane.ask<Uint8Array<ArrayBuffer>>("strip", { page, strip, ink, jpeg }));
   }
 
+  async rebuilt(): Promise<Uint8Array<ArrayBuffer>> {
+    const bytes = await this.lane.ask<Uint8Array<ArrayBuffer>>("rebuild", {});
+    if (!bytes) throw new Error("This PDF couldn't be repaired. Nothing was changed.");
+    return bytes;
+  }
+
   private answered<T>(value: T | null): T {
     if (value === null) throw new Error("This page couldn't be drawn for the printer.");
     return value;

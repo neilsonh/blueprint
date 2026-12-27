@@ -1,9 +1,10 @@
 import { X } from "@phosphor-icons/react";
 import { useEffect } from "react";
-import { backend, onFiles, onQuit } from "./bridge";
+import { backend, onFiles, onQuit, quit } from "./bridge";
 import { warmUp } from "./engine/renderer";
 import { commandFor, runCommand } from "./state/commands";
 import { allSaved, openPath, openPaths } from "./state/documents";
+import { lookForLost, settled, settling, watchRecovery } from "./state/recovery";
 import { get, set, setSettings, useSlice } from "./state/store";
 import { cancelStep, finishDraft, pastePicture } from "./state/tools";
 import { lookForUpdate } from "./state/updates";
@@ -37,6 +38,13 @@ function onPaste(event: ClipboardEvent) {
   else runCommand("edit.paste");
 }
 
+function closing(): boolean {
+  if (!allSaved("quit")) return false;
+  if (!settling()) return true;
+  void settled().then(quit);
+  return false;
+}
+
 const RECHECK_MS = 6 * 60 * 60 * 1000;
 
 function Start() {
@@ -66,11 +74,11 @@ export function App() {
     warmUp();
     const { reopen } = get().settings;
     if (reopen.length) setSettings({ reopen: [] });
-    void backend.requested().then((paths) => openPaths([...reopen, ...paths]));
+    void backend.requested().then((paths) => openPaths([...reopen, ...paths])).then(lookForLost, lookForLost);
     void lookForUpdate(false);
     const rechecking = window.setInterval(() => void lookForUpdate(false), RECHECK_MS);
     if (!get().settings.author) void backend.user().then((author) => setSettings({ author }), () => {});
-    const stops = [onFiles((paths) => void openPaths(paths), (dropping) => get().dropping !== dropping && set({ dropping })), onQuit(() => allSaved("quit"))];
+    const stops = [watchRecovery(), onFiles((paths) => void openPaths(paths), (dropping) => get().dropping !== dropping && set({ dropping })), onQuit(closing)];
     window.addEventListener("keydown", onKey);
     window.addEventListener("paste", onPaste);
     return () => {

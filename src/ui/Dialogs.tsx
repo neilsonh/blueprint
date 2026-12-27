@@ -12,6 +12,7 @@ import { jumpTo } from "./Bars";
 import { ICONS } from "./glyphs";
 import { LinkDialog } from "./LinkDialog";
 import { OverlayDialog } from "./OverlayDialog";
+import { HeadersDialog, NumberDialog, RecoverDialog, ReplaceDialog, SetupDialog, StampDialog } from "./PageDialogs";
 import { PrintDialog } from "./PrintDialog";
 import { NumberField } from "./StyleControls";
 
@@ -151,7 +152,7 @@ function ShortcutsDialog() {
   );
 }
 
-const Buttons = ({ action, ready = true, danger }: { action: string; ready?: boolean; danger?: boolean }) => (
+export const Buttons = ({ action, ready = true, danger }: { action: string; ready?: boolean; danger?: boolean }) => (
   <div className="dialog-buttons">
     <span className="spacer" />
     <button type="button" className="button" onClick={close}>Cancel</button>
@@ -273,14 +274,15 @@ function LabelsDialog({ plan }: { plan: LabelPlan }) {
     close();
     setTool({ kind: "region", labels: { ...plan, from: "region", regions: [], pattern: "" } });
   };
-  const ready = !!pages && (from === "bookmarks" ? marks > 0 : plan.regions.length > 0);
+  const making = plan.making;
+  const ready = !!pages && (from === "labels" || from === "bookmarks" ? from === "labels" || marks > 0 : plan.regions.length > 0);
   return (
-    <Shell title="Create Page Labels">
+    <Shell title={making === "labels" ? "Create Page Labels" : "Create Bookmarks"}>
       <form onSubmit={(event) => { event.preventDefault(); if (!pages || !ready) return; close(); void createLabels({ ...plan, from }, pages); }}>
         <fieldset className="group">
           <legend>Options</legend>
           <div className="choices" role="radiogroup" aria-label="Options">
-            <label><input type="radio" name="from" disabled={!marks} checked={from === "bookmarks"} onChange={() => setFrom("bookmarks")} />Bookmarks{!marks && " (this PDF has none)"}</label>
+            {making === "bookmarks" ? <label><input type="radio" name="from" checked={from === "labels"} onChange={() => setFrom("labels")} />Page Labels</label> : <label><input type="radio" name="from" disabled={!marks} checked={from === "bookmarks"} onChange={() => setFrom("bookmarks")} />Bookmarks{!marks && " (this PDF has none)"}</label>}
             <label>
               <input type="radio" name="from" checked={from === "region"} onChange={() => setFrom("region")} />
               Page Region
@@ -369,7 +371,7 @@ function InsertDialog({ start }: { start?: number }) {
   );
 }
 
-const SHEETS: [string, number, number][] = [
+export const SHEETS: [string, number, number][] = [
   ["Letter (8.5 x 11 in)", 8.5, 11],
   ["Legal (8.5 x 14 in)", 8.5, 14],
   ["Tabloid (11 x 17 in)", 11, 17],
@@ -490,6 +492,12 @@ export function Dialogs() {
     case "insert": return <InsertDialog start={dialog.after} />;
     case "new": return <NewDialog />;
     case "document": return <DocumentDialog />;
+    case "recover": return <RecoverDialog files={dialog.files} />;
+    case "setup": return <SetupDialog selected={dialog.pages} />;
+    case "replace": return <ReplaceDialog selected={dialog.pages} path={dialog.path} total={dialog.total} />;
+    case "number": return <NumberDialog selected={dialog.pages} />;
+    case "stamp": return <StampDialog selected={dialog.pages} />;
+    case "headers": return <HeadersDialog />;
     case "toolbars": return <ToolbarsDialog />;
     case "shortcuts": return <ShortcutsDialog />;
   }

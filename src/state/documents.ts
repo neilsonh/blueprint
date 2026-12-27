@@ -1,4 +1,4 @@
-import { backend, choosePdf, choosePdfs, chooseTarget, quit, type Edits, type OverlayLayer, type PageOp } from "../bridge";
+import { backend, choosePdf, choosePdfs, chooseTarget, quit, type Edits, type Handle, type OverlayLayer, type PageOp, type Rescued } from "../bridge";
 import type { Rect } from "../engine/geometry";
 import { PageRenderer } from "../engine/renderer";
 import type { SheetScale } from "../engine/scale";
@@ -6,12 +6,13 @@ import { fromPdf, toPdf } from "../markup/pdf";
 import { keepPicture, pictureOf } from "../markup/pictures";
 import { NEEDS_SCALE, type Markup } from "../markup/types";
 import { readCamera } from "./cameras";
+import { inLine, keepNow, settled, type SavedState } from "./recovery";
 import { restartUpdated } from "./updates";
 import { activeDoc, changeDoc, emptyPane, fail, get, isDirty, set, setSettings, type Doc, type Snapshot } from "./store";
 
 const HISTORY = 200;
 const RECENTS = 20;
-const BLANK: Snapshot = { markups: [], scales: {}, labels: null };
+const BLANK: Snapshot = { markups: [], scales: {}, labels: null, bookmarks: null };
 
 let keys = 0;
 export const nextKey = () => ++keys;
@@ -23,7 +24,7 @@ async function inspect(id: number) {
   const markups = info.annotations.flatMap((note) => fromPdf(note, info.pages[note.page - 1]!) ?? []);
   const scales: Record<number, SheetScale | null> = {};
   info.pages.forEach((page, i) => page.scale && (scales[i + 1] = page.scale));
-  const loaded: Snapshot = { markups, scales, labels: null };
+  const loaded: Snapshot = { markups, scales, labels: null, bookmarks: null };
   changeDoc(id, { info, bookmarks: info.bookmarks, present: loaded, saved: loaded, past: [], future: [] });
   if (get().markupsHidden) hideNatives(get().docs.find((d) => d.id === id)!);
   for (const { picture, source } of markups) {
@@ -39,23 +40,57 @@ export async function openPath(path: string) {
   try {
     const handle = await backend.open(path);
     opened = handle.id;
-    const renderer = new PageRenderer();
-    let pages;
-    try {
-      pages = await renderer.open(await backend.bytes(handle.id));
-    } catch (error) {
-      renderer.stop();
-      throw error;
-    }
-    const doc: Doc = { ...handle, pages, fileLabels: pages.map((page) => page.label), renderer, info: null, bookmarks: [], present: BLANK, saved: BLANK, past: [], future: [], altered: false, page: 1, revision: 0 };
-    set((s) => ({ docs: [...s.docs, doc], busy: null }));
-    showDoc(handle.id);
+    await show(handle);
     setSettings({ recents: [path, ...get().settings.recents.filter((p) => p !== path)].slice(0, RECENTS) });
     await inspect(handle.id);
   } catch (error) {
     if (opened !== null && !get().docs.some((doc) => doc.id === opened)) void backend.close(opened);
     fail(error);
   }
+}
+
+async function drawn(id: number) {
+  const renderer = new PageRenderer();
+  try {
+    return { renderer, pages: await renderer.open(await backend.bytes(id)) };
+  } catch (error) {
+    renderer.stop();
+    throw error;
+  }
+}
+
+async function show(handle: Handle) {
+  const { renderer, pages } = await drawn(handle.id);
+  const doc: Doc = { ...handle, pages, fileLabels: pages.map((page) => page.label), renderer, info: null, bookmarks: [], present: BLANK, saved: BLANK, past: [], future: [], altered: false, page: 1, revision: 0 };
+  set((s) => ({ docs: [...s.docs, doc], busy: null }));
+  showDoc(handle.id);
+}
+
+async function recoverOne({ key, path }: Rescued) {
+  const open = get().docs.find((doc) => doc.path === path && !isDirty(doc));
+  if (open) dropDoc(open.id);
+  const { handle, state, pictures } = await backend.recover(key);
+  const { snapshot, altered, page } = JSON.parse(state) as SavedState;
+  for (const [id, data] of Object.entries(pictures)) await keepPicture(id, data).catch(() => {});
+  for (const { picture, source } of snapshot.markups) if (picture && source !== null && !pictureOf(picture)) await backend.picture(handle.id, source).then((data) => keepPicture(picture, data)).catch(() => {});
+  await show(handle);
+  await inspect(handle.id);
+  const doc = get().docs.find((one) => one.id === handle.id);
+  if (!doc?.info) throw new Error(`${handle.name} couldn't be recovered.`);
+  showNatives(doc, snapshot);
+  changeDoc(doc.id, { past: [doc.present], present: snapshot, altered, pages: labeled(doc, snapshot), bookmarks: marksOf(doc, snapshot) });
+  goToPage(page);
+  await keepNow(doc.id);
+  await backend.discard(key);
+}
+
+export async function recoverFiles(files: Rescued[], removed: Rescued[]) {
+  set({ busy: "Recovering…", notice: null });
+  let failed: unknown = null;
+  for (const file of removed) await backend.discard(file.key).catch((error: unknown) => (failed = error));
+  for (const file of files) await recoverOne(file).catch((error: unknown) => (failed = error));
+  if (failed) fail(failed);
+  else set({ busy: null });
 }
 
 export async function openPaths(paths: string[]) {
@@ -175,6 +210,7 @@ export function toggleMarkups() {
   get().docs.forEach(hideNatives);
 }
 
+const marksOf = (doc: Doc, { bookmarks }: Snapshot) => bookmarks ?? doc.info?.bookmarks ?? [];
 const labeled = (doc: Doc, { labels }: Snapshot) => (labels === doc.present.labels ? doc.pages : doc.pages.map((page, i) => ({ ...page, label: (labels ?? doc.fileLabels)[i]! })));
 
 export function setLabels(changed: Map<number, string>) {
@@ -189,7 +225,7 @@ export function record(change: (snapshot: Snapshot) => Snapshot) {
   const next = change(doc.present);
   if (next === doc.present) return;
   showNatives(doc, next);
-  changeDoc(doc.id, { past: [...doc.past.slice(-HISTORY), doc.present], present: next, future: [], pages: labeled(doc, next) });
+  changeDoc(doc.id, { past: [...doc.past.slice(-HISTORY), doc.present], present: next, future: [], pages: labeled(doc, next), bookmarks: marksOf(doc, next) });
 }
 
 const touched = (markup: Markup): Markup => ({ ...markup, native: false, modified: new Date().toISOString() });
@@ -227,7 +263,7 @@ function timeTravel(from: "past" | "future") {
   if (!doc || !target) return;
   const to = from === "past" ? "future" : "past";
   showNatives(doc, target);
-  changeDoc(doc.id, { present: target, pages: labeled(doc, target), [from]: doc[from].slice(0, -1), [to]: [...doc[to], doc.present] });
+  changeDoc(doc.id, { present: target, pages: labeled(doc, target), bookmarks: marksOf(doc, target), [from]: doc[from].slice(0, -1), [to]: [...doc[to], doc.present] });
   const alive = new Set(target.markups.map((m) => m.id));
   set((s) => ({ selection: s.selection.filter((id) => alive.has(id)), draft: null, preview: null }));
 }
@@ -236,7 +272,7 @@ export const undo = () => timeTravel("past");
 export const redo = () => timeTravel("future");
 
 export function editsOf(doc: Doc): Edits {
-  const { markups, scales, labels } = doc.present;
+  const { markups, scales, labels, bookmarks } = doc.present;
   const original = doc.info?.annotations ?? [];
   const kept = new Set(markups.filter((m) => m.native).map((m) => m.source));
   const originalScale = (page: number) => doc.info?.pages[page - 1]?.scale ?? null;
@@ -246,6 +282,7 @@ export function editsOf(doc: Doc): Edits {
     removed: original.filter((note) => imported(doc, note.object) && !kept.has(note.object)).map((note) => note.object),
     scales: Object.fromEntries(changedScales),
     labels,
+    bookmarks,
   };
 }
 
@@ -272,33 +309,39 @@ export async function saveDoc(id: number, elsewhere = false): Promise<boolean> {
   }
 }
 
-export async function changePages(op: PageOp) {
+export async function changePages(op: PageOp, change: Partial<Edits> = {}) {
   finishEditing();
   const doc = activeDoc(get());
   if (!doc?.info) return;
-  set({ busy: { rotate: "Rotating…", delete: "Deleting…", flatten: "Flattening…", insert: "Inserting…", paste: "Inserting…", ocr: "Saving the text…" }[op.kind], notice: null });
+  set({ busy: { rotate: "Rotating…", delete: "Deleting…", flatten: "Flattening…", insert: "Inserting…", paste: "Inserting…", ocr: "Saving the text…", resize: "Resizing…", replace: "Replacing…", headers: "Saving…" }[op.kind], notice: null });
   try {
-    await backend.changePages(doc.id, editsOf(doc), op);
-    const renderer = new PageRenderer();
-    const pages = await renderer.open(await backend.bytes(doc.id));
-    const deleted = op.kind === "delete" ? op.pages : [];
-    const grown = pages.length - doc.pages.length;
-    const added = (page: number) => ((op.kind === "insert" || op.kind === "paste") && page > op.after ? grown : 0);
-    const follow = (page: number) => Math.min(pages.length, Math.max(1, page + added(page) - deleted.filter((p) => p < page).length));
-    set((s) => ({
-      docs: s.docs.map((d) => (d.id === doc.id ? { ...d, pages, fileLabels: pages.map((page) => page.label), renderer, info: null, present: BLANK, saved: BLANK, past: [], future: [], altered: true, page: follow(d.page), revision: d.revision + 1 } : d)),
-      panes: s.panes.map((pane) => (pane.docId === doc.id ? { ...pane, page: follow(pane.page), back: [], forward: [] } : pane)),
-      selection: [],
-      pickedPages: [],
-      draft: null,
-      busy: null,
-      hits: [],
-    }));
-    doc.renderer.stop();
-    await inspect(doc.id);
+    await inLine(doc.id, async () => {
+      await backend.changePages(doc.id, { ...editsOf(doc), ...change }, op);
+      await reload(doc, (page, total) => {
+        const deleted = op.kind === "delete" ? op.pages : [];
+        const added = (op.kind === "insert" || op.kind === "paste") && page > op.after ? total - doc.pages.length : 0;
+        return page + added - deleted.filter((p) => p < page).length;
+      });
+    });
   } catch (error) {
     fail(error);
   }
+}
+
+export async function reload(doc: Doc, place: (page: number, total: number) => number = (page) => page) {
+  const { renderer, pages } = await drawn(doc.id);
+  const follow = (page: number) => Math.min(pages.length, Math.max(1, place(page, pages.length)));
+  set((s) => ({
+    docs: s.docs.map((d) => (d.id === doc.id ? { ...d, pages, fileLabels: pages.map((page) => page.label), renderer, info: null, present: BLANK, saved: BLANK, past: [], future: [], altered: true, page: follow(d.page), revision: d.revision + 1 } : d)),
+    panes: s.panes.map((pane) => (pane.docId === doc.id ? { ...pane, page: follow(pane.page), back: [], forward: [] } : pane)),
+    selection: [],
+    pickedPages: [],
+    draft: null,
+    busy: null,
+    hits: [],
+  }));
+  doc.renderer.stop();
+  await inspect(doc.id);
 }
 
 export async function copyPages(pages: number[]): Promise<boolean> {
@@ -409,6 +452,7 @@ export async function settleUnsaved(save: boolean) {
     if (save && !(await saveDoc(id))) return;
     if (dialog.after === "close") dropDoc(id);
   }
+  if (dialog.after !== "close") await settled(true);
   if (dialog.after === "quit") await quit();
   if (dialog.after === "update") await restartUpdated();
 }

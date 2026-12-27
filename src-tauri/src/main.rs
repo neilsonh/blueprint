@@ -1,8 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use blueprint_core::model::{DocumentInfo, Edits, Handle, Layer, PageOp};
+use blueprint_core::model::{ComposedPage, DocumentInfo, Edits, Handle, Layer, PageOp, Reopened, Rescued};
 use blueprint_core::print::{Band, Job, Printer, PrinterName, Printing, Started, Step};
 use blueprint_core::session::Session;
+use std::collections::BTreeMap;
 use std::sync::Mutex;
 use tauri::ipc::{InvokeBody, Request, Response};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
@@ -12,6 +13,16 @@ use tauri_plugin_opener::OpenerExt;
 struct Requested(Mutex<Vec<String>>);
 
 type Outcome<T> = Result<T, String>;
+
+#[cfg(windows)]
+fn handle_of(window: &tauri::WebviewWindow) -> Outcome<isize> {
+    Ok(window.hwnd().map_err(|error| error.to_string())?.0 as isize)
+}
+
+#[cfg(not(windows))]
+fn handle_of(_window: &tauri::WebviewWindow) -> Outcome<isize> {
+    Ok(0)
+}
 
 #[tauri::command(async)]
 fn open(session: State<Session>, path: String) -> Outcome<Handle> {
@@ -89,14 +100,7 @@ fn printer(printing: State<Printing>, name: String, paper: Option<i16>) -> Outco
 
 #[tauri::command(async)]
 fn printer_properties(window: tauri::WebviewWindow, printing: State<Printing>, name: String, paper: Option<i16>) -> Outcome<Printer> {
-    #[cfg(windows)]
-    let handle = window.hwnd().map_err(|error| error.to_string())?.0 as isize;
-    #[cfg(not(windows))]
-    let handle = {
-        let _ = window;
-        0
-    };
-    printing.properties(&name, paper, handle)
+    printing.properties(&name, paper, handle_of(&window)?)
 }
 
 #[tauri::command(async)]
@@ -126,6 +130,71 @@ fn cancel_print(printing: State<Printing>) {
 }
 
 #[tauri::command(async)]
+fn keep(session: State<Session>, id: u32, state: String) -> Outcome<()> {
+    session.keep(id, state)
+}
+
+#[tauri::command(async)]
+fn keep_picture(session: State<Session>, id: u32, picture: String, data: String) -> Outcome<()> {
+    session.keep_picture(id, &picture, &data)
+}
+
+#[tauri::command(async)]
+fn forget(session: State<Session>, id: u32) {
+    session.forget(id);
+}
+
+#[tauri::command(async)]
+fn recoverable(session: State<Session>) -> Vec<Rescued> {
+    session.recoverable()
+}
+
+#[tauri::command(async)]
+fn recover(session: State<Session>, key: String) -> Outcome<Reopened> {
+    session.recover(&key)
+}
+
+#[tauri::command(async)]
+fn discard(session: State<Session>, key: String) -> Outcome<()> {
+    session.discard(&key)
+}
+
+fn header<T: serde::de::DeserializeOwned>(request: &Request, name: &str) -> Outcome<T> {
+    request.headers().get(name).and_then(|value| serde_json::from_slice(value.as_bytes()).ok()).ok_or_else(|| "The file arrived damaged.".into())
+}
+
+#[tauri::command(async)]
+fn repair(session: State<Session>, request: Request) -> Outcome<()> {
+    let id: u32 = header(&request, "id")?;
+    let pages: usize = header(&request, "pages")?;
+    let InvokeBody::Raw(bytes) = request.body() else { return Err("The repaired file arrived damaged.".into()) };
+    session.repair(id, bytes, pages)
+}
+
+#[tauri::command(async)]
+fn write_file(session: State<Session>, request: Request) -> Outcome<()> {
+    let path: String = header(&request, "path")?;
+    let fresh: bool = header(&request, "fresh")?;
+    let InvokeBody::Raw(bytes) = request.body() else { return Err("The file arrived damaged.".into()) };
+    session.write_file(&path, bytes, fresh)
+}
+
+#[tauri::command(async)]
+fn compose(session: State<Session>, path: String, sheets: Vec<ComposedPage>, pictures: BTreeMap<String, String>) -> Outcome<()> {
+    session.compose(&path, &sheets, &pictures)
+}
+
+#[tauri::command(async)]
+fn page_count(session: State<Session>, path: String) -> Outcome<u32> {
+    session.page_count(&path)
+}
+
+#[tauri::command(async)]
+fn email(window: tauri::WebviewWindow, session: State<Session>, id: u32, edits: Edits, pages: Option<Vec<u32>>) -> Outcome<()> {
+    session.email(id, &edits, pages.as_deref(), handle_of(&window)?)
+}
+
+#[tauri::command(async)]
 fn create(session: State<Session>, path: String, width: f64, height: f64, count: u32) -> Outcome<()> {
     session.create(&path, width, height, count)
 }
@@ -152,12 +221,20 @@ fn main() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(Session::default())
+        .setup(|app| {
+            let folder = app.path().app_local_data_dir()?.join("recovery");
+            app.state::<Session>().recover_in(folder);
+            Ok(())
+        })
         .manage(Printing::default())
         .manage(Requested(Mutex::new(launched)))
-        .invoke_handler(tauri::generate_handler![open, bytes, inspect, picture, overlay, open_link, close, save, change_pages, copy_pages, extract, printable, printers, printer, printer_properties, start_print, print_step, print_strip, cancel_print, create, user, write_text, requested])
+        .invoke_handler(tauri::generate_handler![open, bytes, inspect, picture, overlay, open_link, close, save, change_pages, copy_pages, extract, printable, printers, printer, printer_properties, start_print, print_step, print_strip, cancel_print, keep, keep_picture, forget, recoverable, recover, discard, repair, write_file, compose, page_count, email, create, user, write_text, requested])
         .build(tauri::generate_context!())
         .expect("Blueprint could not start");
     app.run(|handle, event| {
+        if let RunEvent::Exit = event {
+            handle.state::<Session>().finish();
+        }
         #[cfg(target_os = "macos")]
         if let RunEvent::Opened { urls } = event {
             let paths = urls.iter().filter_map(|url| url.to_file_path().ok()).map(|path| path.to_string_lossy().into_owned());

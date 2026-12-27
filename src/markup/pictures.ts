@@ -17,7 +17,7 @@ function keep(id: string, picture: Picture) {
   for (const listener of listeners) listener();
 }
 
-const encoded = (blob: Blob): Promise<string> =>
+export const encoded = (blob: Blob): Promise<string> =>
   new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(String(reader.result).split(",")[1] ?? "");
@@ -46,8 +46,16 @@ export async function keepPicture(id: string, data: string) {
   keep(id, { bitmap: await createImageBitmap(new Blob([bytes])), data });
 }
 
+let snapshot: { columns: number; rows: number; width: number; height: number } | null = null;
+export const rememberSnapshot = (columns: number, rows: number, { width, height }: { width: number; height: number }) => void (snapshot = { columns, rows, width, height });
+export const isSnapshot = (id: string) => {
+  const bitmap = known.get(id)?.bitmap;
+  return !!bitmap && bitmap.width === snapshot?.columns && bitmap.height === snapshot.rows;
+};
+
 export function sizeInPoints(id: string, page: { width: number; height: number }) {
   const { width, height } = known.get(id)!.bitmap;
+  if (isSnapshot(id)) return { width: snapshot!.width, height: snapshot!.height };
   const scale = Math.min(0.75, (page.width * 0.4) / width, (page.height * 0.4) / height);
   return { width: width * scale, height: height * scale };
 }

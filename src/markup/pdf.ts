@@ -42,6 +42,8 @@ function restored(note: PdfAnnotation, page: PageInfo): Markup | null {
     const here = (p: PagePoint) => apply(back, apply(from, p));
     const [origin, along] = [here({ x: 0, y: 0 }), here({ x: 1, y: 0 })];
     const turned = Math.round(Math.atan2(along.y - origin.y, along.x - origin.x) / (Math.PI / 2));
+    const grown = Math.hypot(along.x - origin.x, along.y - origin.y);
+    if (Math.abs(grown - 1) > 1e-6) own.style = { ...style, fontSize: style.fontSize * grown, lineWidth: style.lineWidth * grown };
     return { ...mapPoints(own, here), ...(own.kind === "image" ? { turns: ((own.turns ?? 0) + turned + 4) % 4 } : {}) };
   } catch {
     return null;

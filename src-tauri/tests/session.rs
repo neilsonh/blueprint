@@ -323,3 +323,160 @@ fn an_overlay_is_one_page_with_a_layer_for_each_sheet() {
     let bad = serde_json::from_value::<Vec<_>>(json!([layer(9, "#ff0000")])).unwrap();
     assert!(session.overlay(&bad, target.to_str().unwrap()).is_err());
 }
+
+fn recovering(folder: &Path) -> Session {
+    Session::with_recovery(folder.join("recovery"))
+}
+
+#[test]
+fn a_crash_leaves_a_copy_that_comes_back_once() {
+    let (folder, path) = setup(0, true);
+    let crashed = recovering(folder.path());
+    let id = crashed.open(path.to_str().unwrap()).unwrap().id;
+    crashed.keep(id, "first".into()).unwrap();
+    crashed.change_pages(id, &Edits::default(), &PageOp::Delete { pages: vec![1] }).unwrap();
+    crashed.keep(id, "second".into()).unwrap();
+    crashed.keep_picture(id, "a-1", "cGljdHVyZQ==").unwrap();
+    assert!(crashed.keep_picture(id, "../a", "x").is_err());
+    let beside = recovering(folder.path());
+    assert!(beside.recoverable().is_empty());
+    drop(crashed);
+    let [found] = &beside.recoverable()[..] else { panic!() };
+    assert_eq!((found.name.as_str(), found.path.as_str()), ("drawing.pdf", path.to_str().unwrap()));
+    assert!(recovering(folder.path()).recoverable().is_empty());
+    let back = beside.recover(&found.key).unwrap();
+    assert_eq!(back.state, "second");
+    assert_eq!(back.pictures["a-1"], "cGljdHVyZQ==");
+    assert_eq!(beside.inspect(back.handle.id).unwrap().pages.len(), 2);
+    beside.discard(&found.key).unwrap();
+    assert!(beside.recoverable().is_empty());
+    beside.save(back.handle.id, None, &Edits::default()).unwrap();
+    assert_eq!(Document::load(&path).unwrap().get_pages().len(), 2);
+    beside.finish();
+    assert_eq!(fs::read_dir(folder.path().join("recovery")).unwrap().count(), 0);
+}
+
+#[test]
+fn a_recovered_file_never_overwrites_a_newer_one() {
+    let (folder, path) = setup(0, true);
+    let crashed = recovering(folder.path());
+    let id = crashed.open(path.to_str().unwrap()).unwrap().id;
+    crashed.keep(id, String::new()).unwrap();
+    drop(crashed);
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    fs::write(&path, [fs::read(&path).unwrap(), b"\n".to_vec()].concat()).unwrap();
+    let session = recovering(folder.path());
+    let back = session.recover(&session.recoverable()[0].key).unwrap();
+    assert!(session.save(back.handle.id, None, &Edits::default()).unwrap_err().contains("changed on disk"));
+}
+
+#[test]
+fn saved_or_closed_files_leave_nothing_to_recover() {
+    let (folder, path) = setup(0, true);
+    let session = recovering(folder.path());
+    let id = session.open(path.to_str().unwrap()).unwrap().id;
+    session.keep(id, String::new()).unwrap();
+    session.forget(id);
+    drop(session);
+    assert!(recovering(folder.path()).recoverable().is_empty());
+}
+
+fn mark(title: &str, page: u32, level: u32, source: Option<u32>) -> Value {
+    json!({ "title": title, "page": page, "level": level, "source": source })
+}
+
+#[test]
+fn bookmarks_are_added_nested_renamed_and_removed() {
+    for modern in [false, true] {
+        let (_folder, path) = setup(0, modern);
+        let (session, id) = open(&path);
+        session.save(id, None, &edits(json!({ "bookmarks": [mark("Archi Ünï", 1, 0, None), mark("Plans", 2, 1, None), mark("Detail", 3, 2, None), mark("Structural", 3, 0, None)] }))).unwrap();
+        let (session, id) = open(&path);
+        let marks = session.inspect(id).unwrap().bookmarks;
+        let shape = |marks: &[blueprint_core::model::Bookmark]| marks.iter().map(|m| (m.title.clone(), m.page, m.level)).collect::<Vec<_>>();
+        assert_eq!(shape(&marks), [("Archi Ünï".into(), Some(1), 0), ("Plans".into(), Some(2), 1), ("Detail".into(), Some(3), 2), ("Structural".into(), Some(3), 0)]);
+        let doc = Document::load(&path).unwrap();
+        let root = doc.catalog().unwrap().get_deref(b"Outlines", &doc).unwrap().as_dict().unwrap();
+        assert_eq!(root.get(b"Count").unwrap().as_i64().unwrap(), 4);
+        session.save(id, None, &edits(json!({ "bookmarks": [mark("Structural", 1, 0, Some(marks[3].source)), mark("Renamed", 1, 1, Some(marks[0].source))] }))).unwrap();
+        let (session, id) = open(&path);
+        assert_eq!(shape(&session.inspect(id).unwrap().bookmarks), [("Structural".into(), Some(1), 0), ("Renamed".into(), Some(1), 1)]);
+        session.save(id, None, &edits(json!({ "bookmarks": [] }))).unwrap();
+        let (session, id) = open(&path);
+        assert!(session.inspect(id).unwrap().bookmarks.is_empty());
+    }
+}
+
+#[test]
+fn resizing_scales_markups_with_the_drawing_on_every_rotation() {
+    for rotation in [0, 90, 180, 270] {
+        let (_folder, path) = setup(rotation, true);
+        let (session, id) = open(&path);
+        let (wide, tall) = if rotation % 180 == 0 { (600.0, 400.0) } else { (400.0, 600.0) };
+        let marked = edits(json!({ "markups": [rectangle(2, 60.0)] }));
+        session.change_pages(id, &marked, &PageOp::Resize { pages: vec![2], width: wide * 2.0, height: tall * 2.0 + 100.0, fit: true }).unwrap();
+        let info = session.inspect(id).unwrap();
+        assert_eq!((info.pages[1].width, info.pages[1].height), (wide * 2.0, tall * 2.0 + 100.0));
+        assert_eq!(info.pages[0].width, wide);
+        let rect = info.annotations[0].rect.unwrap();
+        assert!((rect.x - 118.0).abs() < 0.01 && (rect.y - 128.0).abs() < 0.01 && (rect.width - 164.0).abs() < 0.01, "{rotation} {rect:?}");
+        assert!(info.annotations[0].data.is_some());
+        session.change_pages(id, &Edits::default(), &PageOp::Resize { pages: vec![2], width: wide, height: tall, fit: false }).unwrap();
+        let rect = session.inspect(id).unwrap().annotations[0].rect.unwrap();
+        assert!((rect.width - 164.0).abs() < 0.01 && (rect.x - (118.0 - wide / 2.0)).abs() < 0.01, "{rotation} {rect:?}");
+    }
+}
+
+#[test]
+fn replacing_pages_keeps_or_drops_markups() {
+    let folder = tempdir().unwrap();
+    let path = drawing(folder.path(), 0, true);
+    let newer = tempdir().unwrap();
+    let from = drawing(newer.path(), 90, false);
+    let (session, theirs) = open(&from);
+    session.save(theirs, None, &edits(json!({ "markups": [rectangle(3, 10.0)] }))).unwrap();
+    let marked = edits(json!({ "markups": [rectangle(1, 60.0)], "bookmarks": [mark("First", 1, 0, None)] }));
+    for (content_only, page) in [(true, 1), (false, 1)] {
+        let (session, id) = open(&path);
+        let op = PageOp::Replace { pages: vec![1], path: from.to_string_lossy().into(), from: vec![3], content_only };
+        session.change_pages(id, &marked, &op).unwrap();
+        let info = session.inspect(id).unwrap();
+        assert_eq!((info.pages.len(), info.pages[0].width, info.pages[1].width), (3, 400.0, 600.0));
+        assert_eq!(info.bookmarks[0].page, Some(page));
+        assert_eq!(info.annotations.len(), 1);
+        assert_eq!(info.annotations[0].page, 1);
+        assert_eq!(info.annotations[0].rect.unwrap().width < 80.0, content_only);
+        let uneven = PageOp::Replace { pages: vec![1, 2], path: from.to_string_lossy().into(), from: vec![3], content_only };
+        assert!(session.change_pages(id, &Edits::default(), &uneven).is_err());
+    }
+}
+
+#[test]
+fn headers_can_be_changed_and_taken_off_after_saving() {
+    let (_folder, path) = setup(90, true);
+    let (session, id) = open(&path);
+    let set = |headers: Value| -> PageOp { serde_json::from_value(json!({ "kind": "headers", "headers": headers })).unwrap() };
+    let text = |text: &str| json!({ "op": "text", "x": 50, "y": 50, "size": 12, "font": "Helvetica", "color": "#000000", "text": text });
+    let entry = |data: &str, words: &str| json!({ "data": data, "drawings": [{ "page": 1, "ops": [text(words)] }, { "page": 2, "ops": [text(words)] }] });
+    session.change_pages(id, &Edits::default(), &set(json!([entry("one", "AAA"), entry("two", "BBB")]))).unwrap();
+    session.save(id, None, &Edits::default()).unwrap();
+    let (session, id) = open(&path);
+    assert_eq!(session.inspect(id).unwrap().headers, ["one", "two"]);
+    session.change_pages(id, &Edits::default(), &set(json!([entry("two", "BBB")]))).unwrap();
+    assert_eq!(session.inspect(id).unwrap().headers, ["two"]);
+    session.change_pages(id, &Edits::default(), &set(json!([]))).unwrap();
+    assert!(session.inspect(id).unwrap().headers.is_empty());
+    let doc = Document::load_mem(&session.bytes(id).unwrap()).unwrap();
+    assert!(!doc.objects.values().any(|object| object.as_stream().is_ok_and(|stream| stream.dict.has(b"BPHeader"))));
+}
+
+#[test]
+fn composed_pages_open_as_a_pdf() {
+    let folder = tempdir().unwrap();
+    let path = folder.path().join("summary.pdf");
+    let sheets = serde_json::from_value::<Vec<_>>(json!([{ "width": 792, "height": 612, "ops": [{ "op": "text", "x": 50, "y": 50, "size": 12, "font": "Helvetica", "color": "#000000", "text": "Summary" }] }])).unwrap();
+    Session::default().compose(path.to_str().unwrap(), &sheets, &Default::default()).unwrap();
+    let (session, id) = open(&path);
+    assert_eq!(session.inspect(id).unwrap().pages[0].width, 792.0);
+    assert_eq!(session.page_count(path.to_str().unwrap()).unwrap(), 1);
+}

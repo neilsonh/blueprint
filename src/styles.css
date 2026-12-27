@@ -374,3 +374,31 @@ kbd { font-family: inherit; }
 .overlay-sheets { width: 100%; height: min(460px, 50vh); display: block; background: var(--canvas); border-radius: var(--radius); cursor: grab; touch-action: none; }
 .overlay-sheets:active { cursor: grabbing; }
 .overlay-sheets.aligning { cursor: crosshair; }
+.menu-inner { display: contents; }
+.panel-tools { height: 28px; flex: none; display: flex; align-items: center; gap: 2px; padding: 0 6px; }
+.bookmarks { outline: none; }
+.bookmark.picked .row { background: var(--raised); }
+.bookmark.on .row { background: var(--accent); }
+.bookmark-name { flex: 1; min-width: 0; height: 22px; }
+.bookmark-drop { position: absolute; right: 6px; height: 2px; margin-top: -1px; background: #fff; pointer-events: none; }
+.field > .number { justify-self: start; }
+.anchors { display: grid !important; grid-template-columns: repeat(3, 22px); gap: 4px !important; justify-content: start; }
+.anchors input { flex: none !important; }
+.headers { display: grid; grid-template-columns: 170px minmax(0, 1fr); gap: 16px; }
+.headers-list { display: flex; flex-direction: column; gap: 8px; }
+.headers-names { flex: 1; min-height: 120px; overflow-y: auto; border: 1px solid var(--rule); border-radius: var(--radius); }
+.headers-names .row[aria-selected="true"] { background: var(--accent); }
+.headers-buttons { display: flex; gap: 8px; }
+.headers-edit { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.headers-spots { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.headers-spots label { display: flex; flex-direction: column; gap: 4px; }
+.headers-look { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.dialog .headers-look .check { margin: 0; }
+.headers-preview { width: 100%; height: 200px; }
+.recover { max-height: 300px; overflow-y: auto; border: 1px solid var(--rule); border-radius: var(--radius); }
+.recover-row { display: grid; grid-template-columns: 18px 160px minmax(0, 1fr) 160px 70px; gap: 10px; align-items: center; height: 28px; padding: 0 10px; }
+.recover-row.head { font-weight: 600; border-bottom: 1px solid var(--rule); }
+.recover-row > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.margin { display: inline-flex; align-items: center; gap: 4px; }
+.margin .number input { width: 44px; }

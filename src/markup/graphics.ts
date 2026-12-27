@@ -33,7 +33,7 @@ export function cssFont(face: string, size: number): string {
   return `${/Italic|Oblique/.test(face) ? "italic " : ""}${/Bold/.test(face) ? "700 " : ""}${size}px ${FAMILIES[family]}`;
 }
 
-const faceOf = (style: MarkupStyle) => FACES[style.font][(style.bold ? 1 : 0) + (style.italic ? 2 : 0)]!;
+export const faceOf = (style: Pick<MarkupStyle, "font" | "bold" | "italic">) => FACES[style.font][(style.bold ? 1 : 0) + (style.italic ? 2 : 0)]!;
 
 let measuring: CanvasRenderingContext2D | null = null;
 

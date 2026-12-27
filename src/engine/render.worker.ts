@@ -322,6 +322,24 @@ function probe(module: WrappedPdfiumModule, page: number, color: boolean, dpi: n
   return printed(module, page, { fullWidth: columns, fullHeight: rows, offsetX: 0, offsetY: 0, columns, rows }, (pixels) => inkOf(pixels, color, dpi));
 }
 
+function rebuild(module: WrappedPdfiumModule): Uint8Array<ArrayBuffer> {
+  const writer = module.PDFiumExt_OpenFileWriter();
+  try {
+    if (!module.PDFiumExt_SaveAsCopy(doc!.handle, writer)) throw new Error("Could not save");
+    const size = module.PDFiumExt_GetFileWriterSize(writer);
+    const buffer = module.pdfium.wasmExports.malloc(size);
+    if (!size || !buffer) throw new Error("Out of memory");
+    try {
+      module.PDFiumExt_GetFileWriterData(writer, buffer, size);
+      return heapOf(module).slice(buffer, buffer + size) as Uint8Array<ArrayBuffer>;
+    } finally {
+      module.pdfium.wasmExports.free(buffer);
+    }
+  } finally {
+    module.PDFiumExt_CloseFileWriter(writer);
+  }
+}
+
 async function strip(module: WrappedPdfiumModule, page: number, area: Strip, ink: "mono" | "gray" | "color", jpeg: boolean): Promise<Uint8Array> {
   if (ink !== "color" || !jpeg) return printed(module, page, area, (pixels) => pack(pixels, area.columns, area.rows, ink, area.offsetY));
   const picture = printed(module, page, area, (pixels) => {
@@ -551,6 +569,8 @@ self.onmessage = async (event: MessageEvent) => {
     });
   } else if (message.type === "ink") {
     await exclusive(message.id, (module) => probe(module, message.page, message.color, message.dpi));
+  } else if (message.type === "rebuild") {
+    await exclusive(message.id, rebuild);
   } else if (message.type === "strip") {
     await exclusive(message.id, (module) => strip(module, message.page, message.strip, message.ink, message.jpeg));
   } else if (message.type === "links") {

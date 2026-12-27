@@ -1,6 +1,6 @@
 use crate::model::{Edits, MarkupOut, Matrix, Op, Point, Rect, Target};
 use crate::pages::{apply, geometry, map_rect, name_pages};
-use crate::picture;
+use crate::{outline, picture};
 use crate::read::annotation_refs;
 use lopdf::{Dictionary, Document, IncrementalDocument, Object, ObjectId, Stream, dictionary, text_string};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -52,7 +52,7 @@ pub fn win_ansi(text: &str) -> Vec<u8> {
 }
 
 #[derive(Default)]
-struct Appearance {
+pub struct Appearance {
     content: String,
     states: BTreeMap<String, Dictionary>,
     fonts: BTreeMap<String, String>,
@@ -73,7 +73,7 @@ impl Appearance {
         let _ = writeln!(self.content, "{r:.4} {g:.4} {b:.4} {operator}");
     }
 
-    fn draw(&mut self, op: &Op) {
+    pub fn draw(&mut self, op: &Op) {
         self.content.push_str("q\n");
         match op {
             Op::Path { d, stroke, fill, width, dash, stroke_alpha, fill_alpha, multiply } => {
@@ -105,7 +105,7 @@ impl Appearance {
                     _ => "n\n",
                 });
             }
-            Op::Image { x, y, width, height, turns, alpha } => {
+            Op::Image { x, y, width, height, turns, named, alpha } => {
                 self.state(*alpha, *alpha, false);
                 let (right, bottom) = (x + width, y + height);
                 let m = match turns.rem_euclid(4) {
@@ -115,7 +115,7 @@ impl Appearance {
                     _ => [*width, 0.0, 0.0, -height, *x, bottom],
                 };
                 let placed: Vec<String> = m.iter().map(|v| format!("{v:.3}")).collect();
-                let _ = writeln!(self.content, "{} cm /Picture Do", placed.join(" "));
+                let _ = writeln!(self.content, "{} cm /{} Do", placed.join(" "), named.as_deref().unwrap_or("Picture"));
             }
             Op::Text { x, y, angle, size, font, color, text, alpha } => {
                 self.state(*alpha, *alpha, false);
@@ -133,7 +133,7 @@ impl Appearance {
         self.content.push_str("Q\n");
     }
 
-    fn stream(self, bounds: &Rect, matrix: &Matrix, picture: Option<ObjectId>) -> Stream {
+    pub fn stream(self, bounds: &Rect, matrix: &Matrix, picture: Option<ObjectId>) -> Stream {
         let mut states = Dictionary::new();
         for (key, state) in self.states {
             states.set(key, state);
@@ -156,6 +156,25 @@ impl Appearance {
         let _ = stream.compress();
         stream
     }
+}
+
+pub fn drawn(ops: &[Op], bounds: &Rect, matrix: &Matrix) -> Stream {
+    let mut appearance = Appearance::default();
+    for op in ops {
+        appearance.draw(op);
+    }
+    appearance.stream(bounds, matrix, None)
+}
+
+pub fn rescaled_font(look: &[u8], grown: f64) -> Vec<u8> {
+    let look = String::from_utf8_lossy(look);
+    let mut words: Vec<String> = look.split_whitespace().map(str::to_string).collect();
+    if let Some(at) = words.iter().position(|word| word == "Tf").and_then(|at| at.checked_sub(1)) {
+        if let Ok(size) = words[at].parse::<f64>() {
+            words[at] = format!("{:.2}", size * grown);
+        }
+    }
+    words.join(" ").into_bytes()
 }
 
 fn measure(label: &str, feet_per_point: f64) -> Dictionary {
@@ -356,10 +375,15 @@ pub fn apply_edits(bytes: &[u8], doc: &Document, edits: &Edits) -> Result<Vec<u8
         };
         edit_page(doc, &mut next, page, &page_edits, &removed)?;
     }
-    if let Some(labels) = &edits.labels {
+    if edits.labels.is_some() || edits.bookmarks.is_some() {
         let root = doc.trailer.get(b"Root").and_then(Object::as_reference).map_err(|e| e.to_string())?;
         let mut catalog = doc.catalog().map_err(|e| e.to_string())?.clone();
-        name_pages(&mut catalog, labels);
+        if let Some(labels) = &edits.labels {
+            name_pages(&mut catalog, labels);
+        }
+        if let Some(marks) = &edits.bookmarks {
+            outline::write(doc, &mut next, &mut catalog, marks, &pages);
+        }
         next.objects.insert(root, catalog.into());
     }
     if next.objects.is_empty() {

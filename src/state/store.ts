@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { useShallow } from "zustand/react/shallow";
-import type { Bookmark, DocumentInfo } from "../bridge";
+import type { Bookmark, DocumentInfo, Rescued } from "../bridge";
 import type { Camera } from "../engine/camera";
 import type { PagePoint, Rect } from "../engine/geometry";
 import type { PageRenderer, PageSize } from "../engine/renderer";
@@ -10,8 +10,8 @@ import type { SnapKind } from "../engine/snapping";
 import { defaultStyle, type Markup, type MarkupKind, type MarkupStyle } from "../markup/types";
 
 export type Tool = { kind: "pan" } | { kind: "select" } | { kind: "selectText" } | { kind: "zoom" } | { kind: "calibrate" } | { kind: "region"; labels: LabelPlan } | { kind: "draw"; markup: MarkupKind; preset?: ChestItem; picture?: string; cutout?: boolean };
-export type Snapshot = { markups: Markup[]; scales: Record<number, SheetScale | null>; labels: string[] | null };
-export type LabelPlan = { from: "bookmarks" | "region"; regions: Region[]; pattern: string; pages: number[] | null };
+export type Snapshot = { markups: Markup[]; scales: Record<number, SheetScale | null>; labels: string[] | null; bookmarks: Bookmark[] | null };
+export type LabelPlan = { making: "labels" | "bookmarks"; from: "bookmarks" | "labels" | "region"; regions: Region[]; pattern: string; pages: number[] | null };
 export type Place = { page: number; camera: Camera | null };
 export type Fit = "page" | "width" | null;
 
@@ -42,7 +42,7 @@ export type LeftPanel = "files" | "thumbnails" | "bookmarks" | "chest";
 export type RightPanel = "properties" | "measurements" | "search";
 export type PageDialog = "rotate" | "extract" | "delete" | "flatten";
 export type AfterSaving = "close" | "quit" | "update";
-export type Dialog = { kind: "scale"; distance: number | null; pages?: number[] } | { kind: "unsaved"; docIds: number[]; after: AfterSaving } | { kind: "link"; markup: Markup; fresh: boolean } | { kind: "overlay" } | { kind: "shortcuts" } | { kind: "goto" } | { kind: "author" } | { kind: "pages"; op: PageDialog; pages?: number[] } | { kind: "ocr"; pages?: number[] } | { kind: "print"; pages?: number[] } | { kind: "labels"; plan: LabelPlan } | { kind: "region"; plan: LabelPlan } | { kind: "rename"; page: number } | { kind: "insert"; after?: number } | { kind: "new" } | { kind: "document" } | { kind: "toolbars" };
+export type Dialog = { kind: "scale"; distance: number | null; pages?: number[] } | { kind: "unsaved"; docIds: number[]; after: AfterSaving } | { kind: "link"; markup: Markup; fresh: boolean } | { kind: "overlay" } | { kind: "shortcuts" } | { kind: "goto" } | { kind: "author" } | { kind: "pages"; op: PageDialog; pages?: number[] } | { kind: "ocr"; pages?: number[] } | { kind: "print"; pages?: number[] } | { kind: "labels"; plan: LabelPlan } | { kind: "region"; plan: LabelPlan } | { kind: "rename"; page: number } | { kind: "insert"; after?: number } | { kind: "new" } | { kind: "document" } | { kind: "toolbars" } | { kind: "recover"; files: Rescued[] } | { kind: "setup"; pages?: number[] } | { kind: "replace"; pages?: number[]; path: string; total: number } | { kind: "number"; pages?: number[] } | { kind: "stamp"; pages?: number[] } | { kind: "headers" };
 
 export type Settings = {
   author: string;
@@ -86,6 +86,8 @@ type State = {
   markupsHidden: boolean;
   pagesCopied: boolean;
   pickedPages: number[];
+  pickedMark: Bookmark | null;
+  namingMark: Bookmark | null;
   update: { version: string; progress: number | null; ready: boolean } | null;
   focus: (Focus | null)[];
   zoomRequest: { pane: number; kind: "in" | "out" | "fit"; key: number } | null;
@@ -148,6 +150,8 @@ export const useStore = create<State>(() => ({
   markupsHidden: false,
   pagesCopied: false,
   pickedPages: [],
+  pickedMark: null,
+  namingMark: null,
   update: null,
   selection: [],
   editing: null,

@@ -46,6 +46,30 @@ pub struct Bookmark {
     pub title: String,
     pub page: Option<u32>,
     pub level: u32,
+    pub source: u32,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct PlacedBookmark {
+    pub title: String,
+    pub page: Option<u32>,
+    pub level: u32,
+    pub source: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Rescued {
+    pub key: String,
+    pub name: String,
+    pub path: String,
+    pub when: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct Reopened {
+    pub handle: Handle,
+    pub state: String,
+    pub pictures: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]
@@ -97,6 +121,7 @@ pub struct DocumentInfo {
     pub bookmarks: Vec<Bookmark>,
     pub annotations: Vec<PdfAnnotation>,
     pub locked: bool,
+    pub headers: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -138,6 +163,8 @@ pub enum Op {
         height: f64,
         #[serde(default)]
         turns: i64,
+        #[serde(default)]
+        named: Option<String>,
         #[serde(default = "one")]
         alpha: f64,
     },
@@ -199,6 +226,26 @@ pub struct Edits {
     pub removed: Vec<u32>,
     pub scales: BTreeMap<u32, Option<serde_json::Value>>,
     pub labels: Option<Vec<String>>,
+    pub bookmarks: Option<Vec<PlacedBookmark>>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Header {
+    pub data: String,
+    pub drawings: Vec<Drawing>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Drawing {
+    pub page: u32,
+    pub ops: Vec<Op>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct ComposedPage {
+    pub width: f64,
+    pub height: f64,
+    pub ops: Vec<Op>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -222,4 +269,8 @@ pub enum PageOp {
     Insert { after: u32, width: f64, height: f64, count: u32 },
     Paste { after: u32, path: Option<String> },
     Ocr { read: Vec<ReadPage> },
+    Resize { pages: Vec<u32>, width: f64, height: f64, fit: bool },
+    #[serde(rename_all = "camelCase")]
+    Replace { pages: Vec<u32>, path: String, from: Vec<u32>, content_only: bool },
+    Headers { headers: Vec<Header> },
 }

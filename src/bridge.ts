@@ -6,12 +6,16 @@ import { open as pickFile, save as pickTarget } from "@tauri-apps/plugin-dialog"
 import type { PagePoint, Rect } from "./engine/geometry";
 import type { Ink, PrintArea } from "./engine/print";
 import type { SheetScale } from "./engine/scale";
+import type { ImageOp, Op } from "./markup/graphics";
 import type { LinkTarget } from "./markup/types";
 
 export type Matrix = [number, number, number, number, number, number];
 export type Handle = { id: number; path: string; name: string };
 export type PageInfo = { width: number; height: number; matrix: Matrix; scale: SheetScale | null };
-export type Bookmark = { title: string; page: number | null; level: number };
+export type Bookmark = { title: string; page: number | null; level: number; source: number | null };
+export type Rescued = { key: string; name: string; path: string; when: number };
+export type HeaderDrawing = { data: string; drawings: { page: number; ops: Op[] }[] };
+export type ComposedPage = { width: number; height: number; ops: (Op | (ImageOp & { named: string }))[] };
 export type PdfAnnotation = {
   object: number;
   page: number;
@@ -43,9 +47,9 @@ export type PdfAnnotation = {
   picture: boolean;
   target: LinkTarget;
 };
-export type DocumentInfo = { pages: PageInfo[]; bookmarks: Bookmark[]; annotations: PdfAnnotation[]; locked: boolean };
-export type Edits = { markups: object[]; removed: number[]; scales: Record<number, SheetScale | null>; labels: string[] | null };
-export type PageOp = { kind: "rotate"; pages: number[]; degrees: number } | { kind: "delete" | "flatten"; pages: number[] } | { kind: "insert"; after: number; width: number; height: number; count: number } | { kind: "paste"; after: number; path: string | null } | { kind: "ocr"; read: { page: number; words: { text: string; rect: Rect }[] }[] };
+export type DocumentInfo = { pages: PageInfo[]; bookmarks: Bookmark[]; annotations: PdfAnnotation[]; locked: boolean; headers: string[] };
+export type Edits = { markups: object[]; removed: number[]; scales: Record<number, SheetScale | null>; labels: string[] | null; bookmarks: Bookmark[] | null };
+export type PageOp = { kind: "rotate"; pages: number[]; degrees: number } | { kind: "delete" | "flatten"; pages: number[] } | { kind: "insert"; after: number; width: number; height: number; count: number } | { kind: "paste"; after: number; path: string | null } | { kind: "ocr"; read: { page: number; words: { text: string; rect: Rect }[] }[] } | { kind: "resize"; pages: number[]; width: number; height: number; fit: boolean } | { kind: "replace"; pages: number[]; path: string; from: number[]; contentOnly: boolean } | { kind: "headers"; headers: HeaderDrawing[] };
 
 export type OverlayLayer = { id: number; page: number; color: string; matrix: Matrix };
 
@@ -86,7 +90,37 @@ async function sendStrip(strip: PrintedStrip, bits: Uint8Array<ArrayBuffer>): Pr
   }
 }
 
+const encoded = (bytes: Uint8Array) => {
+  let text = "";
+  for (let at = 0; at < bytes.length; at += 32_768) text += String.fromCharCode(...bytes.subarray(at, at + 32_768));
+  return btoa(text);
+};
+const plainHeader = (text: string) => JSON.stringify(text).replace(/[^\x20-\x7e]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`);
+
+async function sendBytes(command: string, bytes: Uint8Array<ArrayBuffer>, args: Record<string, string | number | boolean>): Promise<void> {
+  if (import.meta.env.DEV && !native) return viaBridge<void>(command, { ...args, bytes: encoded(bytes) });
+  const headers = Object.fromEntries(Object.entries(args).map(([key, value]) => [key, typeof value === "string" ? plainHeader(value) : String(value)]));
+  try {
+    await invoke(command, bytes, { headers });
+  } catch (error) {
+    throw new Error(String(error));
+  }
+}
+
+const asked = new URLSearchParams(location.search);
+
 export const backend = {
+  keep: (id: number, state: string) => call<void>("keep", { id, state }),
+  keepPicture: (id: number, picture: string, data: string) => call<void>("keep_picture", { id, picture, data }),
+  forget: (id: number) => call<void>("forget", { id }),
+  recoverable: () => (native || asked.has("recover") ? call<Rescued[]>("recoverable", {}) : Promise.resolve([])),
+  recover: (key: string) => call<{ handle: Handle; state: string; pictures: Record<string, string> }>("recover", { key }),
+  discard: (key: string) => call<void>("discard", { key }),
+  repair: (id: number, bytes: Uint8Array<ArrayBuffer>, pages: number) => sendBytes("repair", bytes, { id, pages }),
+  writeFile: (path: string, bytes: Uint8Array<ArrayBuffer>, fresh: boolean) => sendBytes("write_file", bytes, { path, fresh }),
+  compose: (path: string, sheets: ComposedPage[], pictures: Record<string, string>) => call<void>("compose", { path, sheets, pictures }),
+  pageCount: (path: string) => call<number>("page_count", { path }),
+  email: (id: number, edits: Edits, pages: number[] | null) => call<void>("email", { id, edits, pages }),
   open: (path: string) => call<Handle>("open", { path }),
   bytes: async (id: number): Promise<ArrayBuffer> => unpacked(await call<ArrayBuffer | string>("bytes", { id })),
   printable: async (id: number, edits: Edits, markups: boolean): Promise<ArrayBuffer> => unpacked(await call<ArrayBuffer | string>("printable", { id, edits, markups })),
@@ -120,7 +154,11 @@ export async function choosePdfs(): Promise<string[]> {
 }
 
 export async function choosePdf(): Promise<string | null> {
-  return native ? pickFile({ multiple: false, filters: PDF }) : null;
+  return native ? pickFile({ multiple: false, filters: PDF }) : asked.get("pick");
+}
+
+export async function chooseFolder(): Promise<string | null> {
+  return native ? pickFile({ directory: true }) : asked.get("folder");
 }
 
 export async function chooseTarget(suggested: string, extension = "pdf"): Promise<string | null> {

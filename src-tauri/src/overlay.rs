@@ -3,18 +3,17 @@ use crate::pages::{geometry, inherited, invert, references};
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream, dictionary};
 use std::fmt::Write as _;
 
-fn reals(values: impl IntoIterator<Item = f64>) -> Object {
+pub fn reals(values: impl IntoIterator<Item = f64>) -> Object {
     Object::Array(values.into_iter().map(Object::Real).collect())
 }
 
-fn then(first: &Matrix, second: &Matrix) -> Matrix {
+pub fn then(first: &Matrix, second: &Matrix) -> Matrix {
     let [a, b, c, d, e, f] = *first;
     let [p, q, r, s, t, u] = *second;
     [a * p + b * r, a * q + b * s, c * p + d * r, c * q + d * s, e * p + f * r + t, e * q + f * s + u]
 }
 
-
-fn drawing(doc: &Document, page: ObjectId) -> Result<Vec<u8>, String> {
+pub fn drawing(doc: &Document, page: ObjectId) -> Result<Vec<u8>, String> {
     let contents = doc.get_dictionary(page).map_err(|e| e.to_string())?.get_deref(b"Contents", doc).ok();
     let parts: Vec<&Object> = match contents {
         Some(Object::Array(parts)) => parts.iter().collect(),

@@ -1,9 +1,8 @@
-use crate::model::{Bookmark, Matrix, PageInfo, Point, Rect};
+use crate::model::{Matrix, PageInfo, Point, Rect};
 use lopdf::{Dictionary, Document, Object, ObjectId, decode_text_string, dictionary, text_string};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 const MAX_DEPTH: usize = 64;
-const MAX_BOOKMARKS: usize = 20_000;
 const LETTER: [f64; 4] = [0.0, 0.0, 612.0, 792.0];
 
 pub fn number(object: &Object) -> Option<f64> {
@@ -388,42 +387,4 @@ impl Destinations {
             _ => None,
         }
     }
-}
-
-pub fn bookmarks(doc: &Document) -> Vec<Bookmark> {
-    let mut out = Vec::new();
-    let Some(first) = doc
-        .catalog()
-        .ok()
-        .and_then(|c| c.get_deref(b"Outlines", doc).ok())
-        .and_then(|o| o.as_dict().ok())
-        .and_then(|o| o.get(b"First").ok())
-        .and_then(|o| o.as_reference().ok())
-    else {
-        return out;
-    };
-    let destinations = Destinations::new(doc);
-    let mut seen = HashSet::new();
-    let mut stack = vec![(first, 0)];
-    while let Some((id, level)) = stack.pop() {
-        if out.len() >= MAX_BOOKMARKS || !seen.insert(id) {
-            continue;
-        }
-        let Ok(dict) = doc.get_dictionary(id) else {
-            continue;
-        };
-        let target = dict.get(b"Dest").ok().or_else(|| dict.get(b"A").ok());
-        out.push(Bookmark {
-            title: text(doc, dict, b"Title"),
-            page: target.and_then(|t| destinations.page(doc, t, 0)),
-            level,
-        });
-        if let Ok(next) = dict.get(b"Next").and_then(Object::as_reference) {
-            stack.push((next, level));
-        }
-        if let Ok(child) = dict.get(b"First").and_then(Object::as_reference) {
-            stack.push((child, level + 1));
-        }
-    }
-    out
 }

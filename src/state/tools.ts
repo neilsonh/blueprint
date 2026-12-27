@@ -7,7 +7,7 @@ import { cutoutsFit, ellipseCutout } from "../markup/cutouts";
 import { fitToText, handlesOf, moveBy, moveHandle, textBoxIndex } from "../markup/edit";
 import { graphicsOf } from "../markup/graphics";
 import { topmost } from "../markup/paint";
-import { pictureOf, sizeInPoints, takePicture } from "../markup/pictures";
+import { isSnapshot, pictureOf, sizeInPoints, takePicture } from "../markup/pictures";
 import { CLOSED, createMarkup, CUTTABLE, FREEHAND, MEASURES, SNAPS, TEXTUAL, VERTEX_DRAWN, type LinkTarget, type Markup, type MarkupKind } from "../markup/types";
 import { addMarkups, finishEditing, goToPage, putMarkups } from "./documents";
 import { readCamera, readView } from "./cameras";
@@ -125,7 +125,7 @@ export async function pastePicture(file: Blob) {
   try {
     const picture = await takePicture(file);
     setTool({ kind: "draw", markup: "image", picture });
-    commit("image", page, pictureBox(picture, size, { x: (view.width / 2 - camera.x) / camera.zoom, y: (view.height / 2 - camera.y) / camera.zoom }));
+    commit("image", page, pictureBox(picture, size, isSnapshot(picture) ? { x: size.width / 2, y: size.height / 2 } : { x: (view.width / 2 - camera.x) / camera.zoom, y: (view.height / 2 - camera.y) / camera.zoom }));
   } catch (error) {
     fail(error);
   }

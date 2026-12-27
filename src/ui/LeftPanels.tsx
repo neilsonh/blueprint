@@ -1,4 +1,4 @@
-import { CaretDown, Triangle, X } from "@phosphor-icons/react";
+import { CaretDown, X } from "@phosphor-icons/react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { boundsOf } from "../engine/geometry";
@@ -11,6 +11,7 @@ import { goToPage, openPath } from "../state/documents";
 import { activeDoc, activePage, get, set, setSettings, useSlice, useStore, type ChestItem, type Doc, type LeftPanel } from "../state/store";
 import { setTool, stampBox } from "../state/tools";
 import { fileName, ListToggle } from "./Bars";
+import { Bookmarks } from "./Bookmarks";
 import { openPageMenu, showMenu } from "./ContextMenu";
 import { Bookmarks as BookmarksIcon, Chest, Files as FilesIcon, PeakIcon, Thumbs, type Glyph } from "./glyphs";
 
@@ -78,7 +79,7 @@ export function LeftPanels() {
           <CaretDown size={11} />
         </button>
       </header>
-      {s.left === "files" ? <Files /> : s.left === "chest" ? <ToolChest /> : !s.doc ? <p className="empty">Open a PDF to see its {s.left}.</p> : s.left === "thumbnails" ? <Thumbnails key={`${s.doc.id}:${s.doc.revision}`} doc={s.doc} /> : <Bookmarks doc={s.doc} />}
+      {s.left === "files" ? <Files /> : s.left === "chest" ? <ToolChest /> : !s.doc ? <p className="empty">Open a PDF to see its {s.left}.</p> : s.left === "thumbnails" ? <Thumbnails key={`${s.doc.id}:${s.doc.revision}`} doc={s.doc} /> : <Bookmarks key={`${s.doc.id}:${s.doc.revision}`} doc={s.doc} />}
       <Resizer side="left" width={s.width} min={170} max={760} onResize={(leftWidth) => setSettings({ leftWidth })} />
     </aside>
   );
@@ -244,43 +245,6 @@ function Thumbnails({ doc }: { doc: Doc }) {
         <PeakIcon size={24} />
       </footer>
     </>
-  );
-}
-
-function Bookmarks({ doc }: { doc: Doc }) {
-  const page = useStore(activePage);
-  const [closed, setClosed] = useState<ReadonlySet<number>>(new Set());
-  const panel = useRef<HTMLDivElement>(null);
-  const shown = useMemo(() => {
-    const out: { index: number; parent: boolean }[] = [];
-    let below = Infinity;
-    doc.bookmarks.forEach((mark, index) => {
-      if (mark.level > below) return;
-      below = closed.has(index) ? mark.level : Infinity;
-      out.push({ index, parent: (doc.bookmarks[index + 1]?.level ?? 0) > mark.level });
-    });
-    return out;
-  }, [doc.bookmarks, closed]);
-  const list = useVirtualizer({ count: shown.length, getScrollElement: () => panel.current, estimateSize: () => 26, overscan: 10 });
-  if (!doc.info) return <p className="empty">Reading bookmarks…</p>;
-  if (!doc.bookmarks.length) return <p className="empty">This PDF has no bookmarks.</p>;
-  return (
-    <div className="panel-body flush" ref={panel}>
-      <div style={{ height: list.getTotalSize(), position: "relative" }}>
-        {list.getVirtualItems().map((item) => {
-          const { index, parent } = shown[item.index]!;
-          const mark = doc.bookmarks[index]!;
-          return (
-            <div key={index} className={`bookmark${mark.page === page ? " on" : ""}`} style={{ transform: `translateY(${item.start}px)`, paddingLeft: 6 + mark.level * 14 }}>
-              <button className={`twisty${parent ? "" : " none"}${closed.has(index) ? "" : " open"}`} aria-label={closed.has(index) ? "Expand" : "Collapse"} disabled={!parent} onClick={() => setClosed((now) => { const next = new Set(now); if (!next.delete(index)) next.add(index); return next; })}>
-                <Triangle size={8} weight="fill" />
-              </button>
-              <button className="row" title={mark.title} disabled={!mark.page} onClick={() => mark.page && goToPage(mark.page)}>{mark.title}</button>
-            </div>
-          );
-        })}
-      </div>
-    </div>
   );
 }
 

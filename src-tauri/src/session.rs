@@ -1,9 +1,10 @@
 use crate::annotate::apply_edits;
-use crate::model::{DocumentInfo, Edits, Handle, Layer, PageOp};
+use crate::model::{ComposedPage, DocumentInfo, Edits, Handle, Layer, PageOp, Reopened, Rescued};
 use crate::pages::Origin;
-use crate::{flatten, ocr, overlay, pages, picture, read};
+use crate::recovery::{Original, Recovery};
+use crate::{compose, flatten, headers, mail, ocr, outline, overlay, pages, picture, read, replace, resize};
 use lopdf::{Document, Object, dictionary};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -23,6 +24,8 @@ pub struct Session {
     next: AtomicU32,
     documents: Mutex<HashMap<u32, Arc<Opened>>>,
     copied: Mutex<Option<Vec<u8>>>,
+    recovery: OnceLock<Recovery>,
+    mailed: Mutex<Vec<PathBuf>>,
 }
 
 type Outcome<T> = Result<T, String>;
@@ -61,7 +64,7 @@ fn disk_time(path: &Path) -> Option<SystemTime> {
     fs::metadata(path).and_then(|meta| meta.modified()).ok()
 }
 
-fn write_safely(path: &Path, bytes: &[u8]) -> Outcome<()> {
+pub fn write_safely(path: &Path, bytes: &[u8]) -> Outcome<()> {
     let folder = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
     let file_name = path.file_name().ok_or("That isn't a file name.")?.to_string_lossy();
     let draft = folder.join(format!(".{file_name}.{}.tmp", std::process::id()));
@@ -80,7 +83,7 @@ fn write_safely(path: &Path, bytes: &[u8]) -> Outcome<()> {
     })
 }
 
-fn read_file(path: &Path) -> Outcome<Vec<u8>> {
+pub fn read_file(path: &Path) -> Outcome<Vec<u8>> {
     fs::read(path).map_err(|error| format!("Couldn't open {}: {error}", path.display()))
 }
 
@@ -91,6 +94,115 @@ fn saved(document: &mut Document) -> Outcome<Vec<u8>> {
 }
 
 impl Session {
+    pub fn with_recovery(folder: PathBuf) -> Self {
+        let session = Self::default();
+        session.recover_in(folder);
+        session
+    }
+
+    pub fn recover_in(&self, folder: PathBuf) {
+        let _ = self.recovery.set(Recovery::new(folder));
+    }
+
+    fn put(&self, opened: Opened) -> Handle {
+        let id = self.next.fetch_add(1, Ordering::Relaxed) + 1;
+        let handle = opened.handle(id);
+        self.documents.lock().unwrap().insert(id, Arc::new(opened));
+        handle
+    }
+
+    pub fn keep(&self, id: u32, state: String) -> Outcome<()> {
+        let Some(recovery) = self.recovery.get() else { return Ok(()) };
+        let opened = self.get(id)?;
+        let original = Original { path: opened.path.clone(), bytes: opened.bytes.clone(), disk_time: *opened.disk_time.lock().unwrap() };
+        recovery.keep(id, &original, state)
+    }
+
+    pub fn keep_picture(&self, id: u32, picture: &str, data: &str) -> Outcome<()> {
+        self.recovery.get().map_or(Ok(()), |recovery| recovery.keep_picture(id, picture, data))
+    }
+
+    pub fn forget(&self, id: u32) {
+        if let Some(recovery) = self.recovery.get() {
+            recovery.forget(id);
+        }
+    }
+
+    pub fn recoverable(&self) -> Vec<Rescued> {
+        self.recovery.get().map(Recovery::list).unwrap_or_default()
+    }
+
+    pub fn recover(&self, key: &str) -> Outcome<Reopened> {
+        let rescue = self.recovery.get().ok_or("There is nothing to recover.")?.open(key)?;
+        let Original { path, bytes, disk_time } = rescue.original;
+        let handle = self.put(Opened { path, bytes, parsed: Arc::default(), disk_time: Mutex::new(disk_time) });
+        Ok(Reopened { handle, state: rescue.state, pictures: rescue.pictures })
+    }
+
+    pub fn discard(&self, key: &str) -> Outcome<()> {
+        self.recovery.get().map_or(Ok(()), |recovery| recovery.discard(key))
+    }
+
+    pub fn finish(&self) {
+        for folder in self.mailed.lock().unwrap().drain(..) {
+            let _ = fs::remove_dir_all(folder);
+        }
+        if let Some(recovery) = self.recovery.get() {
+            recovery.finish();
+        }
+    }
+
+    pub fn repair(&self, id: u32, bytes: &[u8], pages: usize) -> Outcome<()> {
+        let opened = self.get(id)?;
+        let mut document = parse(bytes)?;
+        if document.page_iter().count() != pages {
+            return Err("Some pages couldn't be read, so nothing was changed.".into());
+        }
+        document.prune_objects();
+        self.swap(id, &opened, saved(&mut document)?);
+        Ok(())
+    }
+
+    fn swap(&self, id: u32, opened: &Opened, bytes: Vec<u8>) {
+        let changed = Opened { disk_time: Mutex::new(*opened.disk_time.lock().unwrap()), path: opened.path.clone(), bytes: Arc::new(bytes), parsed: Arc::default() };
+        self.documents.lock().unwrap().insert(id, Arc::new(changed));
+    }
+
+    pub fn compose(&self, path: &str, sheets: &[ComposedPage], pictures: &BTreeMap<String, String>) -> Outcome<()> {
+        write_safely(Path::new(path), &saved(&mut compose::build(sheets, pictures)?)?)
+    }
+
+    pub fn write_file(&self, path: &str, bytes: &[u8], fresh: bool) -> Outcome<()> {
+        let wanted = Path::new(path);
+        let (stem, extension) = (wanted.file_stem().unwrap_or_default().to_string_lossy(), wanted.extension().unwrap_or_default().to_string_lossy());
+        let mut target = wanted.to_path_buf();
+        for copy in 2.. {
+            if !fresh || !target.exists() {
+                break;
+            }
+            target = wanted.with_file_name(format!("{stem} ({copy}).{extension}"));
+        }
+        write_safely(&target, bytes)
+    }
+
+    pub fn page_count(&self, path: &str) -> Outcome<u32> {
+        Ok(parse(&read_file(Path::new(path))?)?.page_iter().count() as u32)
+    }
+
+    pub fn email(&self, id: u32, edits: &Edits, pages: Option<&[u32]>, window: isize) -> Outcome<()> {
+        let opened = self.get(id)?;
+        let bytes = match pages {
+            Some(pages) => self.only(id, edits, pages)?,
+            None => opened.edited(edits)?,
+        };
+        let folder = std::env::temp_dir().join(format!("blueprint-mail-{}-{}", std::process::id(), self.next.fetch_add(1, Ordering::Relaxed)));
+        fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
+        let file = folder.join(opened.path.file_name().ok_or("That isn't a file name.")?);
+        self.mailed.lock().unwrap().push(folder);
+        write_safely(&file, &bytes)?;
+        mail::attach(&file, window)
+    }
+
     fn get(&self, id: u32) -> Outcome<Arc<Opened>> {
         self.documents.lock().unwrap().get(&id).cloned().ok_or_else(|| "That document is no longer open.".into())
     }
@@ -98,11 +210,7 @@ impl Session {
     pub fn open(&self, path: &str) -> Outcome<Handle> {
         let path = PathBuf::from(path);
         let bytes = read_file(&path)?;
-        let opened = Opened::new(path, bytes);
-        let id = self.next.fetch_add(1, Ordering::Relaxed) + 1;
-        let handle = opened.handle(id);
-        self.documents.lock().unwrap().insert(id, Arc::new(opened));
-        Ok(handle)
+        Ok(self.put(Opened::new(path, bytes)))
     }
 
     pub fn inspect(&self, id: u32) -> Outcome<DocumentInfo> {
@@ -110,9 +218,10 @@ impl Session {
         let document = opened.document()?;
         Ok(DocumentInfo {
             pages: pages::list(document),
-            bookmarks: pages::bookmarks(document),
+            bookmarks: outline::read(document),
             annotations: read::annotations(document),
             locked: document.is_encrypted() || document.was_encrypted(),
+            headers: headers::read(document),
         })
     }
 
@@ -190,14 +299,11 @@ impl Session {
                 pages::paste(&mut document, parse(&bytes)?, *after)?;
             }
             PageOp::Ocr { read } => ocr::write(&mut document, read)?,
+            PageOp::Resize { pages: chosen, width, height, fit } => resize::resize(&mut document, chosen, *width, *height, *fit)?,
+            PageOp::Replace { pages: chosen, path, from, content_only } => replace::replace(&mut document, parse(&read_file(Path::new(path))?)?, chosen, from, *content_only)?,
+            PageOp::Headers { headers } => headers::write(&mut document, headers)?,
         }
-        let changed = Opened {
-            disk_time: Mutex::new(*opened.disk_time.lock().unwrap()),
-            path: opened.path.clone(),
-            bytes: Arc::new(saved(&mut document)?),
-            parsed: Arc::default(),
-        };
-        self.documents.lock().unwrap().insert(id, Arc::new(changed));
+        self.swap(id, &opened, saved(&mut document)?);
         Ok(())
     }
 

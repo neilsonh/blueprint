@@ -1,10 +1,17 @@
+mod compose;
+mod headers;
 mod ocr;
+mod outline;
+mod replace;
+mod resize;
 pub mod annotate;
 pub mod flatten;
+pub mod mail;
 pub mod model;
 pub mod overlay;
 pub mod pages;
 pub mod picture;
 pub mod print;
 pub mod read;
+pub mod recovery;
 pub mod session;

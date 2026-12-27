@@ -2,9 +2,12 @@ import { chooseTarget, backend, mac } from "../bridge";
 import { formatQuantity, quantityOf } from "../markup/measure";
 import { CUTTABLE, defaultStyle, LABELS, MEASURES, type MarkupKind } from "../markup/types";
 import { mapPoints } from "../markup/edit";
+import { addMark } from "./bookmarks";
 import { copy, cut, duplicate, paste, selectAll } from "./clipboard";
 import { changePages, closeDoc, copyPages, cutPages, goToPage, insertPages, nextKey, openDialog, putMarkups, redo, record, removeMarkups, saveDoc, setSplit, travel, undo } from "./documents";
 import { activeDoc, activePage, fail, get, pagesPicked, isDirty, scaleOf, selected, set, setSettings, type ChestItem, type PageDialog, type State } from "./store";
+import { copySnapshot, emailPages, repairPdf, startReplace } from "./pageTools";
+import { summaryPdf } from "./summary";
 import { pickPicture, setTool, STAMPS } from "./tools";
 import { lookForUpdate } from "./updates";
 
@@ -24,9 +27,9 @@ export const STAMP_ITEMS = STAMPS.map(stampItem);
 
 const later = (id: string, label: string, keys?: string, measure = false): Command => ({ id, label, keys, measure, later: true, ready: () => false, run: () => {} });
 const pagesDialog = (op: PageDialog) => () => set({ dialog: { kind: "pages", op } });
-export function openLabels(pages: number[] | null = null) {
+export function openLabels(pages: number[] | null = null, making: "labels" | "bookmarks" = "labels") {
   const current = doc();
-  if (current) set({ dialog: { kind: "labels", plan: { from: current.bookmarks.some((mark) => mark.page) ? "bookmarks" : "region", regions: [], pattern: "", pages } } });
+  if (current) set({ dialog: { kind: "labels", plan: { making, from: making === "bookmarks" ? "labels" : current.bookmarks.some((mark) => mark.page) ? "bookmarks" : "region", regions: [], pattern: "", pages } } });
 }
 const repeating = (s: State) => s.reuse || s.sticky || (s.tool.kind === "draw" && MEASURES.has(s.tool.markup));
 const toggleReuse = () => set((s) => ({ reuse: !s.reuse, sticky: false }));
@@ -71,11 +74,11 @@ const shift = (step: -1 | 1) => {
 
 const quote = (value: string) => (/[",\n]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value);
 
-export async function exportList() {
+export async function exportList(pages?: number[]) {
   const current = doc();
   if (!current) return;
   const rows = [["Subject", "Page Label", "Page", "Author", "Date", "Status", "Color", "Measurement", "Value", "Unit", "Text", "Comments"]];
-  for (const m of [...current.present.markups].sort((a, b) => a.page - b.page)) {
+  for (const m of current.present.markups.filter((one) => !pages || pages.includes(one.page)).sort((a, b) => a.page - b.page)) {
     const quantity = quantityOf(m, scaleOf(current, m.page)?.feetPerPoint ?? null);
     rows.push([m.subject, current.pages[m.page - 1]?.label ?? "", String(m.page), m.author, m.modified ? new Date(m.modified).toLocaleString() : "", m.status, m.style.color, quantity ? formatQuantity(quantity) : "", quantity ? String(Math.round(quantity.value * 1000) / 1000) : "", quantity?.unit ?? "", m.text, m.comment]);
   }
@@ -86,7 +89,8 @@ export async function exportList() {
 export const COMMANDS: Command[] = [
   { id: "file.new", label: "New PDF…", keys: "mod+n", run: () => set({ dialog: { kind: "new" } }) },
   { id: "file.print", label: "Print…", keys: "mod+p", ready: hasDoc, run: () => set({ dialog: { kind: "print" } }) },
-  later("file.email", "Email…"),
+  { id: "file.email", label: "Email…", ready: hasDoc, run: () => void emailPages(null) },
+  { id: "file.summary", label: "Markup Summary to PDF…", ready: (s) => !!activeDoc(s)?.present.markups.length, run: () => void summaryPdf(null) },
   later("file.notebook", "Notebook"),
   { id: "file.open", label: "Open…", keys: "mod+o", run: () => void openDialog() },
   { id: "file.save", label: "Save", keys: "mod+s", ready: (s) => !!activeDoc(s) && isDirty(activeDoc(s)!), run: () => doc() && void saveDoc(doc()!.id) },
@@ -134,7 +138,10 @@ export const COMMANDS: Command[] = [
   { id: "document.rotateRight", label: "Rotate Clockwise", keys: "mod+shift+=", ready: hasDoc, run: () => void changePages({ kind: "rotate", pages: [activePage(get())], degrees: 90 }) },
   { id: "document.rotateLeft", label: "Rotate Counterclockwise", keys: "mod+shift+-", ready: hasDoc, run: () => void changePages({ kind: "rotate", pages: [activePage(get())], degrees: -90 }) },
   { id: "document.properties", label: "Document Properties", keys: "mod+d", ready: hasDoc, run: () => set({ dialog: { kind: "document" } }) },
-  later("document.setup", "Page Setup…"),
+  { id: "document.setup", label: "Page Setup…", ready: hasDoc, run: () => set({ dialog: { kind: "setup" } }) },
+  { id: "document.snapshot", label: "Copy Page to Snapshot", keys: "mod+alt+c", ready: hasDoc, run: () => void copySnapshot(activePage(get())) },
+  { id: "document.stamp", label: "Apply Stamp…", ready: hasDoc, run: () => set({ dialog: { kind: "stamp" } }) },
+  { id: "bookmarks.add", label: "Add Bookmark", keys: "mod+b", ready: hasDoc, run: () => { setSettings({ left: "bookmarks" }); addMark(); } },
   { id: "document.rotate", label: "Rotate Pages…", keys: "mod+shift+r", ready: hasDoc, run: pagesDialog("rotate") },
   { id: "document.insertBlank", label: "Blank Pages…", keys: "mod+shift+n", ready: hasDoc, run: () => set({ dialog: { kind: "insert" } }) },
   { id: "document.insertPages", label: "Pages…", keys: "mod+shift+i", ready: hasDoc, run: () => void insertPages(activePage(get())) },
@@ -143,12 +150,12 @@ export const COMMANDS: Command[] = [
   { id: "document.copyPages", label: "Copy Pages", ready: hasDoc, run: () => void copyPages(pagesPicked(get())) },
   { id: "document.pastePages", label: "Paste Pages", ready: (s) => hasDoc(s) && s.pagesCopied, run: () => void changePages({ kind: "paste", after: pagesPicked(get()).at(-1)!, path: null }) },
   later("document.split", "Split Document…"),
-  later("document.replace", "Replace Pages…", "mod+shift+y"),
+  { id: "document.replace", label: "Replace Pages…", keys: "mod+shift+y", ready: hasDoc, run: () => void startReplace() },
   { id: "document.delete", label: "Delete Pages…", keys: "mod+shift+d", ready: (s) => (activeDoc(s)?.pages.length ?? 0) > 1, run: pagesDialog("delete") },
   later("document.crop", "Crop Pages…", "shift+alt+o"),
-  later("document.number", "Number Pages…"),
+  { id: "document.number", label: "Number Pages…", ready: hasDoc, run: () => set({ dialog: { kind: "number" } }) },
   { id: "document.labels", label: "Create Page Labels…", ready: hasDoc, run: () => openLabels() },
-  later("document.headers", "Headers & Footers"),
+  { id: "document.headers", label: "Headers & Footers…", ready: (s) => !!activeDoc(s)?.info, run: () => set({ dialog: { kind: "headers" } }) },
   later("document.security", "Security…", "mod+l"),
   later("document.compare", "Compare Documents…"),
   { id: "document.overlay", label: "Overlay Pages…", ready: hasDoc, run: () => set({ dialog: { kind: "overlay" } }) },
@@ -157,7 +164,7 @@ export const COMMANDS: Command[] = [
   later("document.translate", "Translate Markups…"),
   later("document.colors", "Color Processing"),
   later("document.reduce", "Reduce File Size…"),
-  later("document.repair", "Repair PDF…"),
+  { id: "document.repair", label: "Repair PDF", ready: hasDoc, run: () => void repairPdf() },
   later("document.archive", "Archive as PDF/A…"),
   { id: "document.flatten", label: "Flatten…", keys: "mod+shift+m", ready: (s) => !!activeDoc(s)?.present.markups.length, run: pagesDialog("flatten") },
   later("document.unflatten", "Unflatten", "mod+shift+u"),
@@ -295,7 +302,7 @@ export const TOOLBAR_MENU = [...Object.keys(TOOLBARS).map((name) => `toolbar.${n
 export type MenuEntry = string | { label: string; entries: MenuEntry[]; icon?: string };
 export const MENUS: [string, MenuEntry[]][] = [
   ["Blueprint", ["help.author", "toolbars.customize", "help.shortcuts"]],
-  ["File", ["file.new", "file.open", "-", "file.save", "file.saveAs", "file.export", "-", "file.print", "file.email", "-", "file.close"]],
+  ["File", ["file.new", "file.open", "-", "file.save", "file.saveAs", "file.export", "file.summary", "-", "file.print", "file.email", "-", "file.close"]],
   ["Edit", ["edit.undo", "edit.redo", "-", "edit.cut", "edit.copy", "edit.paste", "edit.duplicate", "edit.delete", "-", "order.front", "order.back", "-", "edit.selectAll", "edit.find"]],
   ["View", ["view.pan", "view.select", "view.selectText", "view.zoom", "-", "view.zoomIn", "view.zoomOut", "view.fitPage", "view.fitWidth", "-", "view.first", "view.previous", "view.next", "view.last", "view.goto", "view.back", "view.forward", "-", "view.single", "view.splitVertical", "view.splitHorizontal", "-", "view.dim", "view.wheel", "view.snap"]],
   ["Document", [

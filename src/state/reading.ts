@@ -1,5 +1,6 @@
 import { hasText, readersFor, TextReader, withoutKnown, type FoundWord } from "../engine/ocr";
 import { fillPattern, placeRegion, textInside, type Region } from "../engine/regions";
+import { changeMarks } from "./bookmarks";
 import { changePages, setLabels } from "./documents";
 import { activeDoc, get, set, type Doc, type LabelPlan } from "./store";
 
@@ -76,9 +77,10 @@ export async function createLabels(plan: LabelPlan, pages: number[]) {
   if (!doc) return;
   const names = new Map<number, string>();
   const marks = bookmarkLabels(doc);
+  const what = plan.making === "labels" ? "label" : "bookmark";
   let shown = performance.now();
   for (const [i, page] of pages.entries()) {
-    const name = plan.from === "bookmarks" ? marks.get(page) : await regionLabel(doc, page, plan.regions, plan.pattern);
+    const name = plan.from === "bookmarks" ? marks.get(page) : plan.from === "labels" ? doc.pages[page - 1]!.label : await regionLabel(doc, page, plan.regions, plan.pattern);
     if (!still(doc)) return void set({ busy: null });
     if (name) names.set(page, name);
     if (performance.now() - shown > 200) {
@@ -87,10 +89,11 @@ export async function createLabels(plan: LabelPlan, pages: number[]) {
     }
   }
   set({ busy: null });
-  setLabels(names);
+  if (plan.making === "labels") setLabels(names);
+  else if (names.size) changeMarks((now) => [...now, ...[...names].map(([page, title]) => ({ title, page, level: 0, source: null }))]);
   const missed = pages.length - names.size;
   if (!missed) return;
   const why = plan.from === "bookmarks" ? "had no bookmark" : "had no text in that box";
   const hint = plan.from === "region" ? " If the pages are scans, run OCR first." : "";
-  set({ notice: `${plural(missed, "page")} ${why}, so ${missed === 1 ? "its label" : "those labels"} stayed the same.${hint}` });
+  set({ notice: `${plural(missed, "page")} ${why}, so ${what === "bookmark" ? `${missed === 1 ? "it" : "they"} got no bookmark` : `${missed === 1 ? "its label" : "those labels"} stayed the same`}.${hint}` });
 }

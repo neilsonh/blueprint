@@ -1,17 +1,24 @@
-import { CaretDown, CaretUp } from "@phosphor-icons/react";
+import { CaretDown, CaretUp, Eyedropper } from "@phosphor-icons/react";
 import { Popover } from "radix-ui";
 import { useRef, useState } from "react";
 import { fitToText } from "../markup/edit";
 import { ENDED, FILLABLE, MEASURES, SEGMENTED, TEXTUAL, type Align, type Ending, type FontName, type LineStyle, type MarkupKind, type MarkupStyle } from "../markup/types";
 import { putMarkups } from "../state/documents";
-import { get, selected, set, setSettings, styleFor, useSlice } from "../state/store";
+import { get, selected, set, setSettings, styleFor, useSlice, useStore } from "../state/store";
 import { showMenu } from "./ContextMenu";
 import { Chevron, ICONS } from "./glyphs";
 
 const COLORS = [
-  "#ff0000", "#ff7f00", "#ffc000", "#ffff00", "#92d050", "#00a651", "#00b0f0", "#0070c0", "#002060", "#7030a0",
-  "#ff66cc", "#c00000", "#996633", "#808000", "#008080", "#ffffff", "#d9d9d9", "#a6a6a6", "#595959", "#000000",
+  "#ffb680", "#ffff80", "#80ff80", "#00ff80", "#80ffff", "#0080ff", "#ff80c0", "#ff80ff",
+  "#ff0000", "#ffff00", "#80ff00", "#00ff40", "#00ffff", "#0080c0", "#8080c0", "#ff00ff",
+  "#804040", "#ff8040", "#00ff00", "#008080", "#004080", "#8080ff", "#800040", "#ff0080",
+  "#800000", "#ff8000", "#008000", "#008040", "#0000ff", "#0000a0", "#800080", "#8000ff",
+  "#400000", "#804000", "#004000", "#004040", "#000080", "#000040", "#400040", "#400080",
+  "#000000", "#323232", "#646464", "#969696", "#c8c8c8", "#ffffff",
 ];
+const OWN_COLORS = 8;
+type Dropper = { open: () => Promise<{ sRGBHex: string }> };
+const Eyedropping = (globalThis as { EyeDropper?: new () => Dropper }).EyeDropper;
 const FONT_SIZES = [6, 8, 9, 10, 12, 14, 18, 24, 36, 48, 72];
 
 export function useStyleTarget() {
@@ -36,39 +43,47 @@ export function changeStyle(change: Partial<MarkupStyle>) {
 
 export function ColorButton({ label, value, none, onPick }: { label: string; value: string | null; none?: boolean; onPick: (color: string | null) => void }) {
   const [open, setOpen] = useState(false);
+  const [more, setMore] = useState(false);
+  const own = useStore((s) => s.settings.colors);
   const pending = useRef<string | null>(null);
-  const pick = (color: string | null) => {
+  const keep = (color: string) => {
+    if (!COLORS.includes(color)) setSettings({ colors: [color, ...own.filter((other) => other !== color)].slice(0, OWN_COLORS) });
     onPick(color);
-    setOpen(false);
   };
+  const show = (next: boolean) => {
+    setOpen(next);
+    setMore(false);
+    if (!next && pending.current) keep(pending.current);
+    pending.current = null;
+  };
+  const pick = (color: string | null) => {
+    pending.current = null;
+    onPick(color);
+    show(false);
+  };
+  const drop = async () => {
+    const found = await new Eyedropping!().open().catch(() => null);
+    if (found) pending.current = found.sRGBHex.toLowerCase();
+    show(false);
+  };
+  const cell = (color: string) => (
+    <button key={color} className="palette-cell" aria-label={color} aria-pressed={color === value?.toLowerCase()} style={{ background: color }} onClick={() => pick(color)} />
+  );
   return (
-    <Popover.Root
-      open={open}
-      onOpenChange={(next) => {
-        setOpen(next);
-        if (!next && pending.current) onPick(pending.current);
-        pending.current = null;
-      }}
-    >
+    <Popover.Root open={open} onOpenChange={show}>
       <Popover.Trigger className="boxed swatch-button" aria-label={label} title={label}>
         <span className={value ? "swatch" : "swatch empty"} style={value ? { background: value } : undefined} />
       </Popover.Trigger>
       <Popover.Portal>
-        <Popover.Content className="popover palette" sideOffset={4} align="start">
-          {COLORS.map((color) => (
-            <button key={color} className="swatch-button" aria-label={color} aria-pressed={color === value} onClick={() => pick(color)}>
-              <span className="swatch" style={{ background: color }} />
-            </button>
-          ))}
-          <label className="palette-custom">
-            Custom
-            <input type="color" defaultValue={value ?? "#ff0000"} onInput={(event) => (pending.current = event.currentTarget.value)} />
-          </label>
-          {none && (
-            <button className="button small" onClick={() => pick(null)}>
-              No fill
-            </button>
-          )}
+        <Popover.Content className="popover palette" sideOffset={4} align="start" onKeyDown={(event) => event.stopPropagation()}>
+          {COLORS.map(cell)}
+          {none ? <button className="palette-cell empty" aria-label="No fill" title="No fill" aria-pressed={!value} onClick={() => pick(null)} /> : <span />}
+          {Eyedropping ? <button className="palette-dropper" aria-label="Eyedropper" title="Eyedropper" onClick={() => void drop()}><Eyedropper size={16} weight="fill" /></button> : <span />}
+          <i className="palette-gap" />
+          {own.map(cell)}
+          {Array.from({ length: OWN_COLORS - own.length }, (_, i) => <span key={i} className="palette-cell blank" />)}
+          <button className="palette-more" aria-label="More colors" title="More colors" aria-expanded={more} onClick={() => setMore(!more)}>{more ? <CaretUp size={10} weight="fill" /> : <CaretDown size={10} weight="fill" />}</button>
+          {more && <input className="palette-custom" type="color" aria-label="Custom color" defaultValue={value ?? "#ff0000"} onInput={(event) => (pending.current = event.currentTarget.value)} />}
         </Popover.Content>
       </Popover.Portal>
     </Popover.Root>

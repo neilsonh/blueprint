@@ -79,8 +79,8 @@ export async function exportList(pages?: number[]) {
   if (!current) return;
   const rows = [["Subject", "Page Label", "Page", "Author", "Date", "Status", "Color", "Measurement", "Value", "Unit", "Text", "Comments"]];
   for (const m of current.present.markups.filter((one) => !pages || pages.includes(one.page)).sort((a, b) => a.page - b.page)) {
-    const quantity = quantityOf(m, scaleOf(current, m.page)?.feetPerPoint ?? null);
-    rows.push([m.subject, current.pages[m.page - 1]?.label ?? "", String(m.page), m.author, m.modified ? new Date(m.modified).toLocaleString() : "", m.status, m.style.color, quantity ? formatQuantity(quantity) : "", quantity ? String(Math.round(quantity.value * 1000) / 1000) : "", quantity?.unit ?? "", m.text, m.comment]);
+    const quantity = quantityOf(m, scaleOf(current, m.page));
+    rows.push([m.subject, current.pages[m.page - 1]?.label ?? "", String(m.page), m.author, m.modified ? new Date(m.modified).toLocaleString() : "", m.status, m.style.color, quantity ? formatQuantity(quantity, scaleOf(current, m.page)?.precision) : "", quantity ? String(Math.round(quantity.value * 1000) / 1000) : "", quantity?.unit ?? "", m.text, m.comment]);
   }
   const path = await chooseTarget(current.path.replace(/\.pdf$/i, "") + " Markups.csv", "csv");
   if (path) await backend.writeText(path, `\ufeff${rows.map((row) => row.map(quote).join(",")).join("\r\n")}`).catch(fail);

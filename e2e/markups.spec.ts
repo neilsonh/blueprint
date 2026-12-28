@@ -118,8 +118,8 @@ test("closing with unsaved changes asks first", async ({ page }, info) => {
 test("calibrating sets the scale that measurements use", async ({ page }, info) => {
   await openCopy(page, "plain", info.outputPath(".").replace(/\/\.$/, ""));
   await showList(page);
-  await page.getByRole("button", { name: "Set Scale…", exact: true }).click();
-  await page.getByRole("dialog").getByRole("button", { name: "Calibrate Instead" }).click();
+  await page.getByRole("button", { name: "Measurements", exact: true }).click();
+  await page.getByRole("button", { name: "Calibrate", exact: true }).last().click();
   await dragOn(page, [0.1, 0.05], [0.5, 0.05]);
   await page.getByRole("dialog").getByRole("textbox").fill("40'");
   await page.getByRole("dialog").getByRole("button", { name: "Set Scale" }).click();
@@ -167,4 +167,71 @@ test("flattening puts markups into the drawing and hiding only hides them", asyn
   await page.keyboard.press(`${mod}+s`);
   await expect(page.locator(".unsaved")).toHaveCount(0);
   expect((await annotationsOf(path)).dicts).toHaveLength(0);
+});
+
+test("an area with no scale asks for one, then selects from anywhere inside", async ({ page }, info) => {
+  const path = await openCopy(page, "plain", info.outputPath(".").replace(/\/\.$/, ""));
+  await showList(page);
+  const row = page.locator(".list-row:not(.head)");
+  const panel = page.getByRole("complementary", { name: "Properties" });
+  await page.keyboard.press("Shift+Alt+a");
+  await dragOn(page, [0.2, 0.2], [0.6, 0.6]);
+  const dialog = page.getByRole("dialog", { name: "Apply Scale to Pages" });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByRole("textbox", { name: "Pages" })).toHaveValue("Current (1)");
+  await expectListed(page, 1);
+  await dialog.getByRole("combobox", { name: "Scale", exact: true }).selectOption(`1/8" = 1'-0"`);
+  await page.screenshot({ path: info.outputPath("scale.png") });
+  await dialog.getByRole("button", { name: "Apply Scale" }).click();
+  await expect(row).toContainText(" sf");
+  await dragOn(page, [0.3, 0.3], [0.4, 0.4]);
+  await expect(dialog).toHaveCount(0);
+  await expectListed(page, 2);
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".properties-kind")).toHaveCount(0);
+  await clickOn(page, [0.52, 0.53]);
+  await page.getByRole("button", { name: "Properties", exact: true }).click();
+  await expect(panel.getByRole("textbox", { name: "Subject" })).toHaveValue("Area Measurement");
+  const wide = Number(await panel.getByRole("textbox", { name: "Width", exact: true }).inputValue());
+  await clickOn(page, [0.36, 0.33]);
+  await expect.poll(async () => Number(await panel.getByRole("textbox", { name: "Width", exact: true }).inputValue())).toBeLessThan(wide * 0.5);
+
+  await panel.getByRole("button", { name: "Fill color" }).click();
+  await page.waitForTimeout(250);
+  await page.screenshot({ path: info.outputPath("palette.png") });
+  await page.getByRole("button", { name: "#00ff40" }).click();
+  await panel.getByRole("textbox", { name: "Fill opacity" }).fill("30");
+  await panel.getByRole("textbox", { name: "Fill opacity" }).press("Enter");
+  await panel.getByRole("textbox", { name: "Opacity", exact: true }).fill("50");
+  await panel.getByRole("textbox", { name: "Opacity", exact: true }).press("Enter");
+  await page.waitForTimeout(250);
+  await page.screenshot({ path: info.outputPath("filled.png") });
+
+  await panel.getByRole("button", { name: "Color", exact: true }).click();
+  await page.getByRole("button", { name: "More colors" }).click();
+  await page.getByLabel("Custom color").fill("#123456");
+  await page.keyboard.press("Escape");
+  await panel.getByRole("button", { name: "Color", exact: true }).click();
+  await expect(page.getByRole("button", { name: "#123456" })).toHaveAttribute("aria-pressed", "true");
+  await page.keyboard.press("Escape");
+
+  await page.getByRole("button", { name: `1/8" = 1'-0"` }).last().click();
+  await dialog.getByRole("radio", { name: "Custom" }).check();
+  await dialog.getByRole("checkbox", { name: "Separate Y Scale" }).check();
+  await dialog.getByRole("textbox", { name: "X scale actual length" }).fill("10");
+  await dialog.getByRole("textbox", { name: "Y scale actual length" }).fill("20");
+  await dialog.getByRole("combobox", { name: "Precision" }).selectOption("1/2");
+  await page.screenshot({ path: info.outputPath("custom.png") });
+  await dialog.getByRole("button", { name: "Apply Scale" }).click();
+  await page.keyboard.press(`${mod}+s`);
+  await expect(page.locator(".unsaved")).toHaveCount(0);
+  const { dicts } = await annotationsOf(path);
+  const measure = dicts[0]!.lookup(PDFName.of("Measure"), PDFDict);
+  expect(measure.lookupMaybe(PDFName.of("Y"), PDFArray)).toBeTruthy();
+  const rows = await everyRow(page);
+  await openPdf(page, path);
+  await showList(page);
+  await expectListed(page, 2);
+  expect(await everyRow(page)).toEqual(rows);
 });

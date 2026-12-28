@@ -1,6 +1,7 @@
+import { X } from "@phosphor-icons/react";
 import { Dialog } from "radix-ui";
 import { useEffect, useRef, useState } from "react";
-import { calibrated, PRESETS } from "../engine/scale";
+import { calibrated, customScale, PRECISIONS, PRESETS, type SheetScale } from "../engine/scale";
 import { parsePages } from "../engine/pages";
 import { formatLength, parseLength } from "../engine/units";
 import { command, COMMANDS, keysText, TOOLBARS } from "../state/commands";
@@ -18,13 +19,16 @@ import { NumberField } from "./StyleControls";
 
 const close = () => set({ dialog: null });
 
-export function Shell({ title, children, wide }: { title: string; children: React.ReactNode; wide?: boolean }) {
+export function Shell({ title, children, wide, className = "" }: { title: string; children: React.ReactNode; wide?: boolean; className?: string }) {
   return (
     <Dialog.Root open onOpenChange={(open) => !open && close()}>
       <Dialog.Portal>
         <Dialog.Overlay className="shade" />
-        <Dialog.Content className={`dialog${wide ? " wide" : ""}`} aria-describedby={undefined} onKeyDown={(event) => event.stopPropagation()} onCloseAutoFocus={(event) => event.preventDefault()}>
-          <Dialog.Title className="dialog-title">{title}</Dialog.Title>
+        <Dialog.Content className={`dialog${wide ? " wide" : ""} ${className}`} aria-describedby={undefined} onKeyDown={(event) => event.stopPropagation()} onCloseAutoFocus={(event) => event.preventDefault()}>
+          <header className="dialog-head">
+            <Dialog.Title className="dialog-title">{title}</Dialog.Title>
+            <Dialog.Close className="dialog-close" aria-label="Close window" tabIndex={-1}><X size={14} /></Dialog.Close>
+          </header>
           {children}
         </Dialog.Content>
       </Dialog.Portal>
@@ -32,46 +36,127 @@ export function Shell({ title, children, wide }: { title: string; children: Reac
   );
 }
 
-function ScaleDialog({ distance, pages }: { distance: number | null; pages?: number[] }) {
-  const [length, setLength] = useState("");
-  const [preset, setPreset] = useState(activeDoc(get())?.present.scales[pages?.[0] ?? activePage(get())]?.label ?? "");
-  const [all, setAll] = useState(false);
-  const feet = parseLength(length);
-  const chosen = PRESETS.find((p) => p.label === preset) ?? null;
-  const scale = distance === null ? chosen : feet ? calibrated(distance, feet) : null;
+type Ratio = { preset: string; paper: string; real: string };
+
+const ratioOf = (feetPerPoint: number | undefined): Ratio => {
+  const preset = PRESETS.find((p) => Math.abs(p.feetPerPoint / (feetPerPoint ?? 0) - 1) < 1e-6)?.label ?? "";
+  return { preset, paper: '1"', real: feetPerPoint ? formatLength(feetPerPoint * 72, 32) : "" };
+};
+
+function RatioRow({ label, custom, value, first, onChange }: { label: string; custom: boolean; value: Ratio; first?: boolean; onChange: (value: Ratio) => void }) {
+  if (!custom)
+    return (
+      <select autoFocus={first} aria-label={label} value={value.preset} onChange={(event) => onChange({ ...value, preset: event.target.value })}>
+        <option value="" disabled>Scale Not Set</option>
+        {PRESETS.map((p) => <option key={p.label}>{p.label}</option>)}
+      </select>
+    );
+  const typed = (text: string) => (/^[\d\s./-]+$/.test(text.trim()) ? `${text.trim()}"` : text);
+  return (
+    <div className="ratio">
+      <input aria-label={`${label} on paper`} value={value.paper} onChange={(event) => onChange({ ...value, paper: event.target.value })} onBlur={() => onChange({ ...value, paper: typed(value.paper) })} />
+      <span>=</span>
+      <input aria-label={`${label} actual length`} placeholder={'20\'-0"'} value={value.real} onChange={(event) => onChange({ ...value, real: event.target.value })} />
+    </div>
+  );
+}
+
+function ScaleDialog({ pages }: { pages?: number[] }) {
+  const doc = activeDoc(get())!;
+  const total = doc.pages.length;
+  const here = pages ?? [activePage(get())];
+  const now = doc.present.scales[here[0]!] ?? null;
+  const current = here.length === 1 ? `Current (${here[0]})` : here.join(",");
+  const everything = `All Pages (${total})`;
+  const [range, setRange] = useState(current);
+  const [starts] = useState({ x: ratioOf(now?.feetPerPoint), y: ratioOf(now?.feetPerPointY ?? now?.feetPerPoint) });
+  const [x, setX] = useState(starts.x);
+  const [y, setY] = useState(starts.y);
+  const [custom, setCustom] = useState(!!now && (!starts.x.preset || !starts.y.preset));
+  const [apart, setApart] = useState(!!now?.feetPerPointY);
+  const [precision, setPrecision] = useState(now ? (now.precision ?? 16) : 4);
+  const chosen = range === current ? here : range === everything ? doc.pages.map((_, i) => i + 1) : parsePages(range, total);
+  const resolve = (ratio: Ratio, start: Ratio, known: SheetScale | null): SheetScale | null => {
+    if (!custom) return PRESETS.find((p) => p.label === ratio.preset) ?? null;
+    if (known && ratio.paper === start.paper && ratio.real === start.real) return known;
+    const [paper, real] = [parseLength(/["']/.test(ratio.paper) ? ratio.paper : `${ratio.paper}"`), parseLength(ratio.real)];
+    return paper && real ? customScale(paper, real) : null;
+  };
+  const across = resolve(x, starts.x, now && { feetPerPoint: now.feetPerPoint, label: now.label.split(" | ")[0]! });
+  const up = apart ? resolve(y, starts.y, now?.feetPerPointY ? { feetPerPoint: now.feetPerPointY, label: now.label.split(" | ")[1] ?? now.label } : now) : null;
+  const ready = !!chosen && !!across && (!apart || !!up);
   const apply = () => {
-    const doc = activeDoc(get());
-    if (!scale || !doc) return;
-    setScale(all ? doc.pages.map((_, i) => i + 1) : (pages ?? [activePage(get())]), scale);
+    if (!ready) return;
+    setScale(chosen, { ...across, precision, ...(up ? { feetPerPointY: up.feetPerPoint, label: `${across.label} | ${up.label}` } : {}) });
     close();
-    if (distance !== null) setTool({ kind: "pan" });
   };
   return (
-    <Shell title={distance === null ? "Set Scale" : "Calibrate"}>
+    <Shell title="Apply Scale to Pages" className="scale">
+      <form className="fields" onSubmit={(event) => { event.preventDefault(); apply(); }}>
+        <div className="field">
+          <span>Pages:</span>
+          <div className="stacked">
+            <span className="combo">
+              <input aria-label="Pages" value={range} onFocus={(event) => event.currentTarget.select()} onChange={(event) => setRange(event.target.value)} />
+              <select aria-label="Page choices" tabIndex={-1} value="" onChange={(event) => setRange(event.target.value)}>
+                <option value="" hidden />
+                <option>{current}</option>
+                <option>{everything}</option>
+              </select>
+            </span>
+            <small><i>e.g. 3-5 or 1,5</i></small>
+          </div>
+        </div>
+        <div className="field">
+          <span>Scale:</span>
+          <div className="radios">
+            <label><input type="radio" name="scale" checked={!custom} onChange={() => setCustom(false)} />Preset</label>
+            <label><input type="radio" name="scale" checked={custom} onChange={() => setCustom(true)} />Custom</label>
+          </div>
+        </div>
+        <div className="field"><span>{apart ? "X:" : ""}</span><RatioRow first label={apart ? "X scale" : "Scale"} custom={custom} value={x} onChange={setX} /></div>
+        <div className="field"><span /><label className="check"><input type="checkbox" checked={apart} onChange={(event) => setApart(event.target.checked)} />Separate Y Scale</label></div>
+        {apart && <div className="field"><span>Y:</span><RatioRow label="Y scale" custom={custom} value={y} onChange={setY} /></div>}
+        <div className="field">
+          <span>Precision:</span>
+          <select aria-label="Precision" value={precision} onChange={(event) => setPrecision(Number(event.target.value))}>
+            {PRECISIONS.map((parts) => <option key={parts} value={parts}>{parts === 1 ? "1" : `1/${parts}`}</option>)}
+          </select>
+        </div>
+        <div className="dialog-buttons">
+          <span className="spacer" />
+          <button className="button primary" disabled={!ready}>Apply Scale</button>
+          <button type="button" className="button" onClick={close}>Cancel</button>
+        </div>
+      </form>
+    </Shell>
+  );
+}
+
+function CalibrateDialog({ distance }: { distance: number }) {
+  const [length, setLength] = useState("");
+  const [all, setAll] = useState(false);
+  const feet = parseLength(length);
+  const apply = () => {
+    const doc = activeDoc(get());
+    if (!feet || !doc) return;
+    setScale(all ? doc.pages.map((_, i) => i + 1) : [activePage(get())], calibrated(distance, feet));
+    close();
+    setTool({ kind: "pan" });
+  };
+  return (
+    <Shell title="Calibrate">
       <form onSubmit={(event) => { event.preventDefault(); apply(); }}>
-        {distance === null ? (
-          <label className="field">
-            <span>Scale</span>
-            <select autoFocus value={preset} onChange={(event) => setPreset(event.target.value)}>
-              <option value="" disabled>Choose a scale</option>
-              {PRESETS.map((p) => <option key={p.label}>{p.label}</option>)}
-            </select>
-          </label>
-        ) : (
-          <>
-            <label className="field">
-              <span>Actual length</span>
-              <input autoFocus placeholder={'20\'-6"'} value={length} onChange={(event) => setLength(event.target.value)} />
-            </label>
-            <p className="hint">{length && !feet ? "Type a length like 20'-6\" or 20.5." : feet ? `${formatLength(feet)} between the two points.` : "How long is the line you just drew?"}</p>
-          </>
-        )}
+        <label className="field">
+          <span>Actual length</span>
+          <input autoFocus placeholder={'20\'-6"'} value={length} onChange={(event) => setLength(event.target.value)} />
+        </label>
+        <p className="hint">{length && !feet ? "Type a length like 20'-6\" or 20.5." : feet ? `${formatLength(feet)} between the two points.` : "How long is the line you just drew?"}</p>
         <label className="check"><input type="checkbox" checked={all} onChange={(event) => setAll(event.target.checked)} />Apply to all pages</label>
         <div className="dialog-buttons">
-          {distance === null && <button type="button" className="button" onClick={() => { close(); setTool({ kind: "calibrate" }); }}>Calibrate Instead</button>}
           <span className="spacer" />
           <button type="button" className="button" onClick={close}>Cancel</button>
-          <button className="button primary" disabled={!scale}>Set Scale</button>
+          <button className="button primary" disabled={!feet}>Set Scale</button>
         </div>
       </form>
     </Shell>
@@ -477,7 +562,7 @@ export function Dialogs() {
   const dialog = useStore((s) => s.dialog);
   switch (dialog?.kind) {
     case undefined: return null;
-    case "scale": return <ScaleDialog distance={dialog.distance} pages={dialog.pages} />;
+    case "scale": return dialog.distance === null ? <ScaleDialog pages={dialog.pages} /> : <CalibrateDialog distance={dialog.distance} />;
     case "unsaved": return <UnsavedDialog docIds={dialog.docIds} after={dialog.after} />;
     case "goto": return <GoToDialog />;
     case "author": return <AuthorDialog />;

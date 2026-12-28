@@ -1,6 +1,7 @@
 import { boundsOf, distance, rectOf, type PagePoint, type Rect } from "../engine/geometry";
+import type { SheetScale } from "../engine/scale";
 import { formatLength } from "../engine/units";
-import { circleOf, circleThrough, labelPoint, measureText } from "./measure";
+import { circleOf, circleThrough, inFeet, labelPoint, measureText } from "./measure";
 import { CLOSED, MEASURES, SEGMENTED, type Cutout, type Ending, type FontName, type LineStyle, type Markup, type MarkupStyle } from "./types";
 
 export type Segment = ["M" | "L" | "C" | "Z", number[]];
@@ -186,7 +187,7 @@ export function dimensionLine(points: PagePoint[]) {
   return { a, b, from: shift(a), to: shift(b), normal, offset };
 }
 
-function build(markup: Markup, feetPerPoint: number | null): Op[] {
+function build(markup: Markup, scale: SheetScale | null): Op[] {
   const { kind, points, style } = markup;
   const ops: Op[] = [];
   const face = faceOf(style);
@@ -198,14 +199,14 @@ function build(markup: Markup, feetPerPoint: number | null): Op[] {
       width: style.lineWidth,
       dash: dashes(style.lineStyle, style.lineWidth),
       strokeAlpha: style.opacity,
-      fillAlpha: style.opacity * style.fillOpacity,
+      fillAlpha: style.fillOpacity,
       multiply: !!style.highlight,
       ...extra,
     });
   const solid = (d: Segment[]) => path(d, { stroke: undefined, fill: style.color, fillAlpha: style.opacity, dash: [] });
   const fill = style.fill ?? undefined;
   const put = (text: string, x: number, y: number, extra: Partial<TextOp> = {}) =>
-    ops.push({ op: "text", x, y, angle: 0, size: style.fontSize, font: face, color: style.textColor, text, alpha: style.opacity, ...extra });
+    ops.push({ op: "text", x, y, angle: 0, size: style.fontSize, font: face, color: style.textColor, text, alpha: MEASURES.has(kind) ? 1 : style.opacity, ...extra });
   const centered = (text: string, at: PagePoint, angle = 0, color = style.textColor) => {
     const width = textWidth(text, face, style.fontSize);
     const drop = style.fontSize * 0.35;
@@ -222,7 +223,7 @@ function build(markup: Markup, feetPerPoint: number | null): Op[] {
       put(text, x, top + style.fontSize * ASCENT + i * style.fontSize * LINE_HEIGHT);
     });
   };
-  const label = () => style.caption !== false && centered(measureText(markup, feetPerPoint), labelPoint(markup));
+  const label = () => style.caption !== false && centered(measureText(markup, scale), labelPoint(markup));
   const ending = (shape: Ending | undefined, from: PagePoint, at: PagePoint) => {
     if (shape === "arrow") solid(arrowHead(from, at, style.lineWidth));
     if (shape === "open") path(arrowHead(from, at, style.lineWidth).slice(0, 3).map(([, spot], i, wings): Segment => [i ? "L" : "M", i === 1 ? wings[0]![1] : i ? spot : wings[1]![1]]), { dash: [] });
@@ -233,14 +234,15 @@ function build(markup: Markup, feetPerPoint: number | null): Op[] {
     ending(style.end, points[points.length - 2]!, points[points.length - 1]!);
   };
   const segments = () => {
-    if (!style.segments || feetPerPoint === null) return;
+    if (!style.segments || !scale) return;
     const loop = CLOSED.has(kind) ? [...points, points[0]!] : points;
+    const real = inFeet(loop, scale);
     for (let i = 1; i < loop.length; i++) {
       const [from, to] = [loop[i - 1]!, loop[i]!];
       const raw = Math.atan2(to.y - from.y, to.x - from.x);
       const angle = raw > Math.PI / 2 + 1e-6 || raw <= -Math.PI / 2 + 1e-6 ? raw + Math.PI : raw;
       const lift = style.fontSize * 0.8;
-      centered(formatLength(distance(from, to) * feetPerPoint), { x: (from.x + to.x) / 2 + Math.sin(angle) * lift, y: (from.y + to.y) / 2 - Math.cos(angle) * lift }, angle);
+      centered(formatLength(distance(real[i - 1]!, real[i]!), scale.precision), { x: (from.x + to.x) / 2 + Math.sin(angle) * lift, y: (from.y + to.y) / 2 - Math.cos(angle) * lift }, angle);
     }
   };
   const [a, b, c, d] = points as [PagePoint, PagePoint, PagePoint, PagePoint];
@@ -314,7 +316,7 @@ function build(markup: Markup, feetPerPoint: number | null): Op[] {
     case "length":
     case "dimension": {
       const dim = dimensionLine(points);
-      const text = kind === "dimension" ? markup.text : style.caption === false ? "" : measureText(markup, feetPerPoint);
+      const text = kind === "dimension" ? markup.text : style.caption === false ? "" : measureText(markup, scale);
       const span = distance(dim.from, dim.to);
       const raw = Math.atan2(dim.to.y - dim.from.y, dim.to.x - dim.from.x);
       const angle = raw > Math.PI / 2 + 1e-6 || raw <= -Math.PI / 2 + 1e-6 ? raw + Math.PI : raw;
@@ -344,7 +346,7 @@ function build(markup: Markup, feetPerPoint: number | null): Op[] {
       path(line([a, b]));
       solid(arrowHead(a, b, style.lineWidth));
       if (kind === "diameter") solid(arrowHead(b, a, style.lineWidth));
-      if (style.caption !== false) centered(measureText(markup, feetPerPoint), { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 - style.fontSize * 0.8 });
+      if (style.caption !== false) centered(measureText(markup, scale), { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 - style.fontSize * 0.8 });
       break;
     }
     case "angle": {
@@ -357,7 +359,7 @@ function build(markup: Markup, feetPerPoint: number | null): Op[] {
       if (sweep < -Math.PI) sweep += Math.PI * 2;
       path(arcPath(b, radius, from, sweep));
       const out = radius + style.fontSize * 1.4;
-      if (style.caption !== false) centered(measureText(markup, feetPerPoint), { x: b.x + Math.cos(from + sweep / 2) * out, y: b.y + Math.sin(from + sweep / 2) * out });
+      if (style.caption !== false) centered(measureText(markup, scale), { x: b.x + Math.cos(from + sweep / 2) * out, y: b.y + Math.sin(from + sweep / 2) * out });
       break;
     }
     case "count": {
@@ -378,7 +380,7 @@ function build(markup: Markup, feetPerPoint: number | null): Op[] {
   return ops;
 }
 
-type Cached = { scale: number | null; ops: Op[]; bounds: Rect };
+type Cached = { scale: SheetScale | null; ops: Op[]; bounds: Rect };
 const cache = new WeakMap<Markup, Cached>();
 
 function boundsOfOps(ops: Op[]): Rect {
@@ -399,12 +401,12 @@ function boundsOfOps(ops: Op[]): Rect {
   return boundsOf(points);
 }
 
-export function graphicsOf(markup: Markup, feetPerPoint: number | null): Cached {
-  const scale = MEASURES.has(markup.kind) ? feetPerPoint : null;
+export function graphicsOf(markup: Markup, scale: SheetScale | null): Cached {
+  const used = MEASURES.has(markup.kind) ? scale : null;
   const known = cache.get(markup);
-  if (known && known.scale === scale) return known;
-  const ops = build(markup, scale);
-  const made = { scale, ops, bounds: boundsOfOps(ops) };
+  if (known && known.scale === used) return known;
+  const ops = build(markup, used);
+  const made = { scale: used, ops, bounds: boundsOfOps(ops) };
   cache.set(markup, made);
   return made;
 }

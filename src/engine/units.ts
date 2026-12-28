@@ -35,13 +35,13 @@ export function parseLength(text: string): number | null {
   return total > 0 && Number.isFinite(total) ? total : null;
 }
 
-export function formatLength(feet: number): string {
-  let sixteenths = Math.round(feet * 12 * 16);
-  const ft = Math.floor(sixteenths / 192);
-  sixteenths -= ft * 192;
-  const inches = Math.floor(sixteenths / 16);
-  let numerator = sixteenths - inches * 16;
-  let denominator = 16;
+export function formatLength(feet: number, precision = 16): string {
+  let parts = Math.round(feet * 12 * precision);
+  const ft = Math.floor(parts / (12 * precision));
+  parts -= ft * 12 * precision;
+  const inches = Math.floor(parts / precision);
+  let numerator = parts - inches * precision;
+  let denominator = precision;
   while (numerator > 0 && numerator % 2 === 0) {
     numerator /= 2;
     denominator /= 2;

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { formatLength, parseLength } from "./units";
-import { calibrated, PRESETS } from "./scale";
+import { calibrated, customScale, PRESETS, resized } from "./scale";
 import { constrainOrtho, distance } from "./geometry";
 
 describe("parseLength", () => {
@@ -47,6 +47,20 @@ describe("scale", () => {
     const s = calibrated(144, 16);
     expect(s.feetPerPoint * 144).toBeCloseTo(16);
     expect(s.label).toBe('Calibrated, 1" = 8\'-0"');
+  });
+});
+
+describe("custom scale", () => {
+  it("reads paper and actual lengths", () => {
+    const s = customScale(1 / 12, 20);
+    expect(s.feetPerPoint * 72).toBeCloseTo(20);
+    expect(s.label).toBe('1" = 20\'-0"');
+    expect(customScale(0.125 / 12, 1).label).toBe('1/8" = 1\'-0"');
+    expect(customScale(1.5 / 12, 1).label).toBe('1 1/2" = 1\'-0"');
+  });
+
+  it("keeps the Y scale and precision when a page is resized", () => {
+    expect(resized({ feetPerPoint: 1, feetPerPointY: 2, precision: 4, label: "" }, 2)).toMatchObject({ feetPerPoint: 0.5, feetPerPointY: 1, precision: 4 });
   });
 });
 

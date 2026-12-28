@@ -168,8 +168,11 @@ export async function chooseTarget(suggested: string, extension = "pdf"): Promis
 
 export function onFiles(open: (paths: string[]) => void, hovering: (over: boolean) => void): () => void {
   if (!native) return () => {};
+  const collect = () => void backend.requested().then(open);
+  const listening = listen("files-requested", collect);
+  void listening.then(collect);
   const stops = [
-    listen("files-requested", () => void backend.requested().then(open)),
+    listening,
     getCurrentWebview().onDragDropEvent(({ payload }) => {
       hovering(payload.type === "enter" || payload.type === "over");
       if (payload.type === "drop") open(payload.paths.filter((path) => path.toLowerCase().endsWith(".pdf")));

@@ -155,7 +155,7 @@ function Properties() {
               <TextField label="Author" value={one.author} onCommit={(author) => change({ author })} />
               <TextField label="Subject" value={one.subject} onCommit={(subject) => change({ subject })} />
               {measures && <TextField label="Label" value={one.label ?? ""} onCommit={(label) => change({ label })} />}
-              <TextField label="Comment" value={one.comment} lines={4} hint={measures ? measureText(one, scale?.feetPerPoint ?? null) : undefined} onCommit={(comment) => change({ comment })} />
+              <TextField label="Comment" value={one.comment} lines={4} hint={measures ? measureText(one, scale) : undefined} onCommit={(comment) => change({ comment })} />
               {one.modified && <small className="modified">Modified: {new Date(one.modified).toLocaleString()}</small>}
             </fieldset>
           )}
@@ -235,7 +235,7 @@ function Measurements() {
     const sums = new Map<string, { subject: string; count: number; quantity: Quantity }>();
     for (const m of markups ?? []) {
       if (!MEASURES.has(m.kind) || m.kind === "angle") continue;
-      const quantity = quantityOf(m, scales?.[m.page]?.feetPerPoint ?? null);
+      const quantity = quantityOf(m, scales?.[m.page] ?? null);
       if (!quantity) continue;
       const key = `${m.subject}|${quantity.unit}`;
       const sum = sums.get(key) ?? { subject: m.subject, count: 0, quantity: { value: 0, unit: quantity.unit } };
@@ -267,7 +267,7 @@ function Measurements() {
               <tr key={`${total.subject}${total.quantity.unit}`}>
                 <td>{total.subject}</td>
                 <td>{total.count}</td>
-                <td>{formatQuantity(total.quantity)}</td>
+                <td>{formatQuantity(total.quantity, s.scale?.precision)}</td>
               </tr>
             ))}
           </tbody>

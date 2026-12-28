@@ -31,12 +31,12 @@ function invert(m: Matrix): Matrix {
 function restored(note: PdfAnnotation, page: PageInfo): Markup | null {
   if (!note.data) return null;
   try {
-    const saved = JSON.parse(note.data) as Omit<Markup, "page" | "source" | "native">;
+    const { fillApart, ...saved } = JSON.parse(note.data) as Omit<Markup, "page" | "source" | "native"> & { fillApart?: boolean };
     if (!Array.isArray(saved.points) || !saved.style || !saved.kind) return null;
     const from = note.dataMatrix;
     const moved = from && from.some((value, i) => Math.abs(value - page.matrix[i]!) > 0.001);
     const back = moved ? invert(page.matrix) : null;
-    const style = saved.kind === "arrow" && !saved.style.end ? { ...saved.style, end: "arrow" as const } : saved.style;
+    const style = { ...saved.style, ...(saved.kind === "arrow" && !saved.style.end ? { end: "arrow" as const } : {}), ...(fillApart ? {} : { fillOpacity: saved.style.fillOpacity * saved.style.opacity }) };
     const own: Markup = { ...saved, style, page: note.page, source: note.object, native: true, ...(saved.kind === "link" ? { target: note.target } : {}) };
     if (!moved || !back) return own;
     const here = (p: PagePoint) => apply(back, apply(from, p));
@@ -119,6 +119,7 @@ export function fromPdf(note: PdfAnnotation, page: PageInfo): Markup | null {
     color: note.color ?? base.color,
     fill: note.fill,
     opacity: note.opacity,
+    fillOpacity: note.opacity,
     lineWidth: shape.kind === "texthighlight" ? 0 : note.width,
     lineStyle: note.dashed ? "dashed" : "solid",
     align: ALIGNS[note.align] ?? "left",
@@ -193,11 +194,11 @@ function pictureData(markup: Markup): string | null {
 
 export function toPdf(markup: Markup, scale: SheetScale | null): object {
   const { kind, points, style } = markup;
-  const { ops, bounds } = graphicsOf(markup, scale?.feetPerPoint ?? null);
+  const { ops, bounds } = graphicsOf(markup, scale);
   const subtype = SUBTYPES[kind];
   const textual = kind === "text" || kind === "callout";
   const measured = MEASURES.has(kind);
-  const written = textual ? markup.text : [measured ? measureText(markup, scale?.feetPerPoint ?? null) : markup.text, markup.comment].filter(Boolean).join("\n");
+  const written = textual ? markup.text : [measured ? measureText(markup, scale) : markup.text, markup.comment].filter(Boolean).join("\n");
   const { page: _page, source: _source, native: _native, ...data } = markup;
   const box = BOXES.has(kind) || kind === "cloudplus" ? rectOf(points[0]!, points[1]!) : kind === "callout" ? rectOf(points[1]!, points[2]!) : null;
   const strokes = [0, ...markup.breaks].map((start, i) => points.slice(start, [...markup.breaks, points.length][i]));
@@ -231,8 +232,8 @@ export function toPdf(markup: Markup, scale: SheetScale | null): object {
     locked: markup.locked,
     picture: pictureData(markup),
     target: markup.target ?? null,
-    measure: scale && NEEDS_SCALE.has(kind) ? { label: scale.label, feetPerPoint: scale.feetPerPoint } : null,
+    measure: scale && NEEDS_SCALE.has(kind) ? { label: scale.label, feetPerPoint: scale.feetPerPoint, feetPerPointY: scale.feetPerPointY ?? null } : null,
     ops,
-    data: ascii(JSON.stringify(data)),
+    data: ascii(JSON.stringify({ ...data, fillApart: true })),
   };
 }

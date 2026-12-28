@@ -2,7 +2,7 @@ import { backend, chooseFolder, choosePdf, chooseTarget, type HeaderDrawing } fr
 import { headerPages, placeHeader, type Header } from "../engine/headers";
 import { parsePages } from "../engine/pages";
 import { PrintSource, type PageSize } from "../engine/renderer";
-import { calibrated } from "../engine/scale";
+import { resized } from "../engine/scale";
 import { tiff } from "../engine/tiff";
 import { faceOf, textWidth } from "../markup/graphics";
 import { rememberSnapshot } from "../markup/pictures";
@@ -123,7 +123,7 @@ export async function resizePages(pages: number[], width: number, height: number
   for (const page of pages) {
     const [scale, size] = [scales[page], doc.pages[page - 1]!];
     const grown = fit ? Math.min(width / size.width, height / size.height) : 1;
-    if (scale && Math.abs(grown - 1) > 1e-6) scales[page] = calibrated(grown, scale.feetPerPoint);
+    if (scale && Math.abs(grown - 1) > 1e-6) scales[page] = resized(scale, grown);
   }
   await changePages({ kind: "resize", pages, width, height, fit }, { scales });
 }

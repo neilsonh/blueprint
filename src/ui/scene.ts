@@ -51,7 +51,7 @@ function draftMarkup(input: Input): Markup | null {
 export function drawScene(ctx: CanvasRenderingContext2D, { doc, page, pane, zoom, visible, hover, toScreen, dpr }: Scene) {
   const s = get();
   const own = s.focused === pane;
-  const feet = scaleOf(doc, page)?.feetPerPoint ?? null;
+  const scale = scaleOf(doc, page);
   const previews = own && s.preview ? new Map(s.preview.map((markup) => [markup.id, markup])) : null;
   const chosen = own && s.selection.length ? new Set(s.selection) : null;
 
@@ -67,10 +67,10 @@ export function drawScene(ctx: CanvasRenderingContext2D, { doc, page, pane, zoom
   for (const markup of s.markupsHidden ? [] : doc.present.markups) {
     if (markup.page !== page) continue;
     const moved = previews?.get(markup.id);
-    if (moved) paintMarkup(ctx, moved, feet, zoom, visible);
+    if (moved) paintMarkup(ctx, moved, scale, zoom, visible);
     else if (!markup.native || markup.kind === "link") {
       const editing = own && s.editing === markup.id;
-      paintMarkup(ctx, editing && markup.kind !== "dimension" ? { ...markup, text: "" } : markup, feet, zoom, visible);
+      paintMarkup(ctx, editing && markup.kind !== "dimension" ? { ...markup, text: "" } : markup, scale, zoom, visible);
     }
     if (chosen?.has(markup.id)) outlined.push(moved ?? markup);
   }
@@ -89,7 +89,7 @@ export function drawScene(ctx: CanvasRenderingContext2D, { doc, page, pane, zoom
     if (draft) {
       ctx.save();
       if (draft.kind === "stamp" || (draft.kind === "image" && !s.draft)) ctx.globalAlpha = 0.6;
-      paintMarkup(ctx, draft, feet, zoom);
+      paintMarkup(ctx, draft, scale, zoom);
       ctx.restore();
     }
   }
@@ -99,7 +99,7 @@ export function drawScene(ctx: CanvasRenderingContext2D, { doc, page, pane, zoom
   ctx.strokeStyle = ACCENT;
   const only = outlined.length === 1;
   for (const markup of outlined) {
-    const { bounds } = graphicsOf(markup, feet);
+    const { bounds } = graphicsOf(markup, scale);
     const a = toScreen(bounds);
     ctx.strokeStyle = OUTLINE;
     ctx.setLineDash([3, 2]);

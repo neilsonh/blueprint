@@ -129,7 +129,7 @@ function Thumbnail({ doc, page, width, height, current }: { doc: Doc; page: numb
       ctx.imageSmoothingQuality = "high";
       ctx.drawImage(picture.bitmap, 0, 0, canvas.width, canvas.height);
       ctx.setTransform(scale * dpr, 0, 0, scale * dpr, 0, 0);
-      for (const markup of present?.markups ?? []) if (markup.page === page && !markup.native) paintMarkup(ctx, markup, present?.scales[page]?.feetPerPoint ?? null, scale);
+      for (const markup of present?.markups ?? []) if (markup.page === page && !markup.native) paintMarkup(ctx, markup, present?.scales[page] ?? null, scale);
     };
     const known = doc.renderer.readyThumbnail(page);
     if (known) paint(known);
@@ -248,6 +248,7 @@ function Thumbnails({ doc }: { doc: Doc }) {
   );
 }
 
+const SAMPLE_SCALE = { feetPerPoint: 0.1, label: "" };
 const SAMPLE = { width: 52, height: 34 };
 
 function Sample({ item }: { item: ChestItem }) {
@@ -275,14 +276,14 @@ function Sample({ item }: { item: ChestItem }) {
     };
     const points = item.kind === "stamp" ? stampBox({ text: item.text, style: item.style }, at(0, 0)) : (shapes[item.kind] ?? [at(6, 42), at(74, 6)]);
     const markup = { ...createMarkup(item.kind, 1, points, item.style, ""), text: item.text };
-    const { bounds } = graphicsOf(markup, 0.1);
+    const { bounds } = graphicsOf(markup, SAMPLE_SCALE);
     const box = bounds.width ? bounds : boundsOf(points);
     const zoom = Math.min((SAMPLE.width - 6) / box.width, (SAMPLE.height - 6) / box.height, 1);
     const ctx = canvas.getContext("2d")!;
     ctx.fillStyle = "#ffffff";
     ctx.fillRect(0, 0, canvas.width, canvas.height);
     ctx.setTransform(zoom * dpr, 0, 0, zoom * dpr, ((SAMPLE.width - box.width * zoom) / 2 - box.x * zoom) * dpr, ((SAMPLE.height - box.height * zoom) / 2 - box.y * zoom) * dpr);
-    paintMarkup(ctx, markup, 0.1, zoom);
+    paintMarkup(ctx, markup, SAMPLE_SCALE, zoom);
   }, [item]);
   return <canvas ref={ref} style={SAMPLE} />;
 }

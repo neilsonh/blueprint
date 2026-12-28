@@ -66,6 +66,7 @@ export type Settings = {
   hiddenColumns: string[];
   shut: string[];
   reopen: string[];
+  colors: string[];
 };
 
 type State = {
@@ -126,6 +127,7 @@ const DEFAULTS: Settings = {
   hiddenColumns: ["label", "measured"],
   shut: [],
   reopen: [],
+  colors: [],
 };
 
 function loadSettings(): Settings {

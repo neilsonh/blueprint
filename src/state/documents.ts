@@ -93,8 +93,13 @@ export async function recoverFiles(files: Rescued[], removed: Rescued[]) {
   else set({ busy: null });
 }
 
-export async function openPaths(paths: string[]) {
-  for (const path of paths) await openPath(path);
+let opening = Promise.resolve();
+
+export function openPaths(paths: string[]): Promise<void> {
+  opening = opening.then(async () => {
+    for (const path of paths) await openPath(path);
+  });
+  return opening;
 }
 
 export async function openDialog() {

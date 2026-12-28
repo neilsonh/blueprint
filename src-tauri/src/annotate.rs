@@ -1,4 +1,4 @@
-use crate::model::{Edits, MarkupOut, Matrix, Op, Point, Rect, Target};
+use crate::model::{Edits, MarkupOut, Matrix, Measure, Op, Point, Rect, Target};
 use crate::pages::{apply, geometry, map_rect, name_pages};
 use crate::{outline, picture};
 use crate::read::annotation_refs;
@@ -177,20 +177,25 @@ pub fn rescaled_font(look: &[u8], grown: f64) -> Vec<u8> {
     words.join(" ").into_bytes()
 }
 
-fn measure(label: &str, feet_per_point: f64) -> Dictionary {
+fn measure(scale: &Measure) -> Dictionary {
     let format = |unit: &str, factor: f64| {
         Object::Array(vec![Object::Dictionary(
             dictionary! { "Type" => "NumberFormat", "U" => text_string(unit), "C" => real(factor), "D" => 100, "F" => "D" },
         )])
     };
-    dictionary! {
+    let mut dict = dictionary! {
         "Type" => "Measure",
         "Subtype" => "RL",
-        "R" => text_string(label),
-        "X" => format("ft", feet_per_point),
+        "R" => text_string(&scale.label),
+        "X" => format("ft", scale.feet_per_point),
         "D" => format("ft", 1.0),
         "A" => format("sf", 1.0),
+    };
+    if let Some(upright) = scale.feet_per_point_y {
+        dict.set("Y", format("ft", upright));
+        dict.set("CYX", real(1.0));
     }
+    dict
 }
 
 fn link(dict: &mut Dictionary, target: &Target, pages: &[ObjectId], width: f64) {
@@ -279,7 +284,7 @@ fn build(markup: &MarkupOut, page: ObjectId, m: &Matrix, appearance: ObjectId, b
         dict.set("Q", markup.align);
     }
     if let Some(scale) = &markup.measure {
-        dict.set("Measure", measure(&scale.label, scale.feet_per_point));
+        dict.set("Measure", measure(scale));
     }
     dict
 }

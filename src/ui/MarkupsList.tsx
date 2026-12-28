@@ -34,8 +34,8 @@ const DATES = new Intl.DateTimeFormat(undefined, { dateStyle: "short", timeStyle
 
 function itemsOf(doc: Doc): Item[] {
   return doc.present.markups.map((markup) => {
-    const quantity = MEASURES.has(markup.kind) ? quantityOf(markup, doc.present.scales[markup.page]?.feetPerPoint ?? null) : null;
-    const measured = quantity ? formatQuantity(quantity) : "";
+    const quantity = MEASURES.has(markup.kind) ? quantityOf(markup, doc.present.scales[markup.page] ?? null) : null;
+    const measured = quantity ? formatQuantity(quantity, doc.present.scales[markup.page]?.precision) : "";
     return {
       markup,
       page: doc.pages[markup.page - 1]?.label ?? String(markup.page),

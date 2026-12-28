@@ -4,6 +4,7 @@ use blueprint_core::model::{ComposedPage, DocumentInfo, Edits, Handle, Layer, Pa
 use blueprint_core::print::{Band, Job, Printer, PrinterName, Printing, Started, Step};
 use blueprint_core::session::Session;
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::Mutex;
 use tauri::ipc::{InvokeBody, Request, Response};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State};
@@ -214,9 +215,27 @@ fn requested(waiting: State<Requested>) -> Vec<String> {
     std::mem::take(&mut waiting.0.lock().unwrap())
 }
 
+fn pdfs(args: impl IntoIterator<Item = String>, folder: &Path) -> Vec<String> {
+    args.into_iter().skip(1).filter(|arg| arg.to_lowercase().ends_with(".pdf")).map(|arg| folder.join(arg).to_string_lossy().into_owned()).collect()
+}
+
+fn take_in(app: &AppHandle, paths: Vec<String>) {
+    app.state::<Requested>().0.lock().unwrap().extend(paths);
+    let _ = app.emit("files-requested", ());
+}
+
 fn main() {
-    let launched: Vec<String> = std::env::args().skip(1).filter(|arg| arg.to_lowercase().ends_with(".pdf")).collect();
+    let launched = pdfs(std::env::args(), &std::env::current_dir().unwrap_or_default());
     let app = tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, args, folder| {
+            take_in(app, pdfs(args, Path::new(&folder)));
+            if let Some(window) = app.get_webview_window("main") {
+                if window.is_minimized().unwrap_or(false) {
+                    let _ = window.unminimize();
+                }
+                let _ = window.set_focus();
+            }
+        }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -237,9 +256,7 @@ fn main() {
         }
         #[cfg(target_os = "macos")]
         if let RunEvent::Opened { urls } = event {
-            let paths = urls.iter().filter_map(|url| url.to_file_path().ok()).map(|path| path.to_string_lossy().into_owned());
-            handle.state::<Requested>().0.lock().unwrap().extend(paths);
-            let _ = handle.emit("files-requested", ());
+            take_in(handle, urls.iter().filter_map(|url| url.to_file_path().ok()).map(|path| path.to_string_lossy().into_owned()).collect());
         }
         #[cfg(not(target_os = "macos"))]
         let _ = (handle, event);

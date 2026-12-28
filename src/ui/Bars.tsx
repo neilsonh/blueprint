@@ -231,9 +231,9 @@ function Totals() {
     const doc = activeDoc(s);
     const sums = new Map<string, number>();
     for (const markup of selected(s)) {
-      for (const [name, value, unit] of amountsOf(markup, scaleOf(doc, markup.page)?.feetPerPoint ?? null)) sums.set(`${name}|${unit}`, (sums.get(`${name}|${unit}`) ?? 0) + value);
+      for (const [name, value, unit] of amountsOf(markup, scaleOf(doc, markup.page))) sums.set(`${name}|${unit}`, (sums.get(`${name}|${unit}`) ?? 0) + value);
     }
-    return [...sums].map(([key, value]) => `${key.split("|")[0]} = ${formatQuantity({ value, unit: key.split("|")[1] as Quantity["unit"] })}`).join("\n");
+    return [...sums].map(([key, value]) => `${key.split("|")[0]} = ${formatQuantity({ value, unit: key.split("|")[1] as Quantity["unit"] }, scaleOf(doc, activePage(s))?.precision)}`).join("\n");
   });
   const [picked, setPicked] = useState("");
   const lines = totals ? totals.split("\n") : [];

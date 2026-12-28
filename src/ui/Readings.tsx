@@ -6,10 +6,10 @@ import { activeDoc, scaleOf, selected, useStore } from "../state/store";
 
 export function Readings() {
   const chosen = useStore((s) => (s.selection.length === 1 && !s.markupsHidden ? selected(s)[0] : undefined));
-  const feet = useStore((s) => (chosen ? (scaleOf(activeDoc(s), chosen.page)?.feetPerPoint ?? null) : null));
+  const scale = useStore((s) => (chosen ? scaleOf(activeDoc(s), chosen.page) : null));
   const [closed, setClosed] = useState<string | null>(null);
   if (!chosen || closed === chosen.id) return null;
-  const readings = readingsOf(chosen, feet);
+  const readings = readingsOf(chosen, scale);
   if (!readings.length) return null;
   return (
     <div className="readings">

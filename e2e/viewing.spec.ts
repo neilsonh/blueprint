@@ -1,7 +1,7 @@
 import { expect } from "@playwright/test";
 import { PDFDocument } from "pdf-lib";
-import { readFile } from "node:fs/promises";
-import { mod, onPage, openCopy, test } from "./app";
+import { copyFile, readFile } from "node:fs/promises";
+import { dragOn, mod, onPage, openCopy, test } from "./app";
 
 test("pages, labels, bookmarks, search and split view", async ({ page }, info) => {
   await openCopy(page, "small", info.outputPath(".").replace(/\/\.$/, ""));
@@ -63,4 +63,27 @@ test("rotating and deleting pages then saving", async ({ page }, info) => {
   await page.keyboard.press(`${mod}+s`);
   await expect(page.locator(".unsaved")).toHaveCount(0);
   expect((await PDFDocument.load(await readFile(path))).getPageCount()).toBe(5);
+});
+
+test("two documents sit in tabs and only the changed one is starred", async ({ page }, info) => {
+  const folder = info.outputPath(".").replace(/\/\.$/, "");
+  const [one, two] = [`${folder}/one.pdf`, `${folder}/two.pdf`];
+  await copyFile(".samples/plain.pdf", one);
+  await copyFile(".samples/small.pdf", two);
+  await page.goto(`/?open=${encodeURIComponent(one)}&open=${encodeURIComponent(two)}`);
+  const tabs = page.getByRole("tab");
+  await expect(tabs).toHaveText(["one", "two"]);
+  await expect(page.locator(".viewer").first()).toHaveAttribute("data-ready", "true");
+  await tabs.first().click();
+  await expect(page.locator(".thumbnail")).toHaveCount(3);
+  await page.keyboard.press("r");
+  await dragOn(page, [0.3, 0.3], [0.5, 0.5]);
+  await expect(tabs).toHaveText(["one*", "two"]);
+  await tabs.last().click();
+  await expect(tabs).toHaveText(["one*", "two"]);
+  await tabs.first().click();
+  await page.waitForTimeout(400);
+  await page.screenshot({ path: info.outputPath("tabs.png") });
+  await page.keyboard.press(`${mod}+s`);
+  await expect(tabs).toHaveText(["one", "two"]);
 });

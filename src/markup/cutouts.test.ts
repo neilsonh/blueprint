@@ -4,15 +4,17 @@ import { moveBy, moveHandle } from "./edit";
 import { quantityOf, readingsOf } from "./measure";
 import { createMarkup, defaultStyle, type Cutout } from "./types";
 
+const FOOT = { feetPerPoint: 1, label: "" };
+
 const at = (...values: [number, number][]) => values.map(([x, y]) => ({ x, y }));
 const box = (x: number, y: number, w: number, h: number): Cutout => ({ round: false, points: at([x, y], [x + w, y], [x + w, y + h], [x, y + h]) });
 const room = (...cutouts: Cutout[]) => ({ ...createMarkup("area", 1, at([0, 0], [100, 0], [100, 50], [0, 50]), defaultStyle("area"), ""), cutouts });
 
 test("cutouts come off the area and the volume", () => {
   const cut = room(box(10, 10, 20, 10), ellipseCutout({ x: 50, y: 10 }, { x: 70, y: 30 }));
-  expect(quantityOf(cut, 1)!.value).toBeCloseTo(5000 - 200 - Math.PI * 100, 6);
-  expect(quantityOf({ ...cut, kind: "volume", depth: 27 }, 1)!.value).toBeCloseTo(5000 - 200 - Math.PI * 100, 6);
-  expect(readingsOf(cut, 1).map(([name]) => name)).toEqual(["Width", "Height", "Perimeter", "Cutouts", "Area"]);
+  expect(quantityOf(cut, FOOT)!.value).toBeCloseTo(5000 - 200 - Math.PI * 100, 6);
+  expect(quantityOf({ ...cut, kind: "volume", depth: 27 }, FOOT)!.value).toBeCloseTo(5000 - 200 - Math.PI * 100, 6);
+  expect(readingsOf(cut, FOOT).map(([name]) => name)).toEqual(["Width", "Height", "Perimeter", "Cutouts", "Area"]);
 });
 
 test("cutouts have to sit inside and apart", () => {
@@ -35,11 +37,11 @@ test("a cutout can't bridge the notch of an L", () => {
 
 test("cutouts move and turn with their area", () => {
   const cut = room(box(10, 10, 20, 10), ellipseCutout({ x: 50, y: 10 }, { x: 80, y: 30 }));
-  const before = quantityOf(cut, 1)!.value;
+  const before = quantityOf(cut, FOOT)!.value;
   expect(moveBy(cut, 5, 5).cutouts![0]!.points[0]).toEqual({ x: 15, y: 15 });
   const turned = moveHandle(cut, "turn:", { x: 300, y: 130 }, false);
-  expect(quantityOf(turned, 1)!.value).toBeCloseTo(before, 6);
+  expect(quantityOf(turned, FOOT)!.value).toBeCloseTo(before, 6);
   expect(cutoutsFit(turned)).toBe(true);
   const wider = moveHandle(cut, "c:1.1", { x: 85, y: 40 }, false);
-  expect(quantityOf(wider, 1)!.value).toBeCloseTo(5000 - 200 - Math.PI * 20 * 10, 6);
+  expect(quantityOf(wider, FOOT)!.value).toBeCloseTo(5000 - 200 - Math.PI * 20 * 10, 6);
 });

@@ -21,7 +21,7 @@ const TYPING_KEEPS = new Set(["edit.undo", "edit.redo", "edit.cut", "edit.copy",
 
 function onKey(event: KeyboardEvent) {
   if (get().dialog) return;
-  if (event.key === "Escape") return cancelStep();
+  if (event.key === "Escape") return event.defaultPrevented ? undefined : cancelStep();
   if (event.key === "Enter" && get().draft && !typing(event.target)) return finishDraft();
   const command = commandFor(event);
   if (!command) return;

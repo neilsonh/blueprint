@@ -1,4 +1,5 @@
 import { boundsOf, centroid, distance, polygonArea, polygonPerimeter, polylineLength, type PagePoint } from "../engine/geometry";
+import type { SheetScale } from "../engine/scale";
 import { formatLength } from "../engine/units";
 import { netArea } from "./cutouts";
 import type { Markup } from "./types";
@@ -27,67 +28,73 @@ export function angleDegrees(points: PagePoint[]): number {
   return turn > 180 ? 360 - turn : turn;
 }
 
+const upright = (scale: SheetScale) => scale.feetPerPointY ?? scale.feetPerPoint;
+const squareFeet = (scale: SheetScale) => scale.feetPerPoint * upright(scale);
+export const inFeet = (points: PagePoint[], scale: SheetScale): PagePoint[] => points.map((p) => ({ x: p.x * scale.feetPerPoint, y: p.y * upright(scale) }));
+
 export type Quantity = { value: number; unit: "ft" | "sf" | "cy" | "°" | "ct" };
 
-export function quantityOf(markup: Markup, feetPerPoint: number | null): Quantity | null {
+export function quantityOf(markup: Markup, scale: SheetScale | null): Quantity | null {
   const { kind, points } = markup;
   if (kind === "count") return { value: points.length, unit: "ct" };
   if (kind === "angle") return points.length === 3 ? { value: angleDegrees(points), unit: "°" } : null;
-  if (feetPerPoint === null || points.length < 2) return null;
-  if (kind === "length") return { value: distance(points[0]!, points[1]!) * feetPerPoint, unit: "ft" };
-  if (kind === "polylength") return { value: polylineLength(points) * feetPerPoint, unit: "ft" };
-  if (kind === "perimeter") return { value: polygonPerimeter(points) * feetPerPoint, unit: "ft" };
-  if (kind === "area") return { value: netArea(markup) * feetPerPoint ** 2, unit: "sf" };
-  if (kind === "volume") return { value: (netArea(markup) * feetPerPoint ** 2 * markup.depth) / 27, unit: "cy" };
-  if (kind === "diameter" || kind === "radius") return { value: distance(points[0]!, points[1]!) * feetPerPoint, unit: "ft" };
+  if (!scale || points.length < 2) return null;
+  const real = inFeet(points, scale);
+  if (kind === "length") return { value: distance(real[0]!, real[1]!), unit: "ft" };
+  if (kind === "polylength") return { value: polylineLength(real), unit: "ft" };
+  if (kind === "perimeter") return { value: polygonPerimeter(real), unit: "ft" };
+  if (kind === "area") return { value: netArea(markup) * squareFeet(scale), unit: "sf" };
+  if (kind === "volume") return { value: (netArea(markup) * squareFeet(scale) * markup.depth) / 27, unit: "cy" };
+  if (kind === "diameter" || kind === "radius") return { value: distance(real[0]!, real[1]!), unit: "ft" };
   return null;
 }
 
-export function amountsOf(markup: Markup, feetPerPoint: number | null): [string, number, Quantity["unit"]][] {
-  const quantity = quantityOf(markup, feetPerPoint);
+export function amountsOf(markup: Markup, scale: SheetScale | null): [string, number, Quantity["unit"]][] {
+  const quantity = quantityOf(markup, scale);
   if (!quantity || markup.kind === "angle") return [];
   const names = { ft: "Length", sf: "Area", cy: "Volume", ct: "Count", "°": "Angle" } as const;
-  if (markup.kind === "area") return [["Area", quantity.value, "sf"], ["Perimeter", polygonPerimeter(markup.points) * feetPerPoint!, "ft"]];
+  if (markup.kind === "area") return [["Area", quantity.value, "sf"], ["Perimeter", polygonPerimeter(inFeet(markup.points, scale!)), "ft"]];
   return [[markup.kind === "perimeter" ? "Perimeter" : names[quantity.unit], quantity.value, quantity.unit]];
 }
 
 const decimals = (value: number, digits: number) => value.toLocaleString("en-US", { minimumFractionDigits: digits, maximumFractionDigits: digits });
 
-export function formatQuantity({ value, unit }: Quantity): string {
-  if (unit === "ft") return formatLength(value);
+export function formatQuantity({ value, unit }: Quantity, precision?: number): string {
+  if (unit === "ft") return formatLength(value, precision);
   if (unit === "ct") return String(value);
   if (unit === "°") return `${decimals(value, 1)}°`;
   return `${decimals(value, 2)} ${unit}`;
 }
 
-export function measureText(markup: Markup, feetPerPoint: number | null): string {
-  const quantity = quantityOf(markup, feetPerPoint);
+export function measureText(markup: Markup, scale: SheetScale | null): string {
+  const quantity = quantityOf(markup, scale);
   if (!quantity) return "Scale Not Set";
   const prefix = markup.kind === "diameter" ? "Ø " : markup.kind === "radius" ? "R " : "";
-  return prefix + formatQuantity(quantity);
+  return prefix + formatQuantity(quantity, scale?.precision);
 }
 
 export type Reading = [string, string];
 
-export function readingsOf(markup: Markup, feetPerPoint: number | null): Reading[] {
+export function readingsOf(markup: Markup, scale: SheetScale | null): Reading[] {
   const { kind, points } = markup;
-  const quantity = quantityOf(markup, feetPerPoint);
+  const quantity = quantityOf(markup, scale);
   if (!quantity) return [];
-  const written = formatQuantity(quantity);
+  const written = formatQuantity(quantity, scale?.precision);
   if (kind === "count") return [["Count", written]];
   if (kind === "angle") return [["Angle", written]];
   if (kind === "length" || kind === "polylength") return [["Length", written]];
-  const feet = feetPerPoint!;
+  const long = (feet: number) => formatLength(feet, scale!.precision);
   if (kind === "diameter" || kind === "radius") {
-    const radius = circleOf(markup)!.radius * feet;
-    return [["Radius", formatLength(radius)], ["Diameter", formatLength(radius * 2)], ["Circumference", formatLength(Math.PI * radius * 2)], ["Area", formatQuantity({ value: Math.PI * radius ** 2, unit: "sf" })]];
+    const radius = kind === "radius" ? quantity.value : quantity.value / 2;
+    return [["Radius", long(radius)], ["Diameter", long(radius * 2)], ["Circumference", long(Math.PI * radius * 2)], ["Area", formatQuantity({ value: Math.PI * radius ** 2, unit: "sf" })]];
   }
-  const box = boundsOf(points);
-  const sides: Reading[] = [["Width", formatLength(box.width * feet)], ["Height", formatLength(box.height * feet)], ["Perimeter", formatLength(polygonPerimeter(points) * feet)]];
+  const real = inFeet(points, scale!);
+  const box = boundsOf(real);
+  const sides: Reading[] = [["Width", long(box.width)], ["Height", long(box.height)], ["Perimeter", long(polygonPerimeter(real))]];
   if (kind === "perimeter") return sides;
-  const area: Reading = ["Area", formatQuantity({ value: netArea(markup) * feet ** 2, unit: "sf" })];
-  if (markup.cutouts?.length) sides.push(["Cutouts", formatQuantity({ value: (polygonArea(points) - netArea(markup)) * feet ** 2, unit: "sf" })]);
-  return kind === "area" ? [...sides, area] : [...sides, area, ["Depth", formatLength(markup.depth)], ["Volume", written]];
+  const area: Reading = ["Area", formatQuantity({ value: netArea(markup) * squareFeet(scale!), unit: "sf" })];
+  if (markup.cutouts?.length) sides.push(["Cutouts", formatQuantity({ value: (polygonArea(points) - netArea(markup)) * squareFeet(scale!), unit: "sf" })]);
+  return kind === "area" ? [...sides, area] : [...sides, area, ["Depth", long(markup.depth)], ["Volume", written]];
 }
 
 export function labelPoint(markup: Markup): PagePoint {

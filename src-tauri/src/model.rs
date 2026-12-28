@@ -179,6 +179,8 @@ fn one() -> f64 {
 pub struct Measure {
     pub label: String,
     pub feet_per_point: f64,
+    #[serde(default)]
+    pub feet_per_point_y: Option<f64>,
 }
 
 #[derive(Debug, Clone, Deserialize)]

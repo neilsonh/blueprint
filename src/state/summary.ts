@@ -24,8 +24,8 @@ type Row = { cells: string[]; picture: { name: string; width: number; height: nu
 const inOrder = (doc: Doc, pages: number[] | null) => doc.present.markups.filter((m) => m.kind !== "link" && (!pages || pages.includes(m.page))).sort((a, b) => a.page - b.page);
 
 function cellsOf(doc: Doc, m: Markup): string[] {
-  const quantity = quantityOf(m, scaleOf(doc, m.page)?.feetPerPoint ?? null);
-  return ["", m.subject, doc.pages[m.page - 1]?.label ?? "", m.author, m.modified ? new Date(m.modified).toLocaleString() : "", m.status, quantity ? formatQuantity(quantity) : "", [m.text, m.comment].filter(Boolean).join("\n")];
+  const quantity = quantityOf(m, scaleOf(doc, m.page));
+  return ["", m.subject, doc.pages[m.page - 1]?.label ?? "", m.author, m.modified ? new Date(m.modified).toLocaleString() : "", m.status, quantity ? formatQuantity(quantity, scaleOf(doc, m.page)?.precision) : "", [m.text, m.comment].filter(Boolean).join("\n")];
 }
 
 export function layOut(title: string, rows: Row[]): ComposedPage[] {
@@ -94,7 +94,7 @@ export async function summaryPdf(pages: number[] | null) {
           const side = Math.min(PAGE_SIDE, Math.max(size.width, size.height) * 2);
           shown = { page: m.page, bitmap: await source.picture(m.page, size, side).promise, scale: side / Math.max(size.width, size.height) };
         }
-        const drawn = graphicsOf(m, scaleOf(doc, m.page)?.feetPerPoint ?? null).bounds;
+        const drawn = graphicsOf(m, scaleOf(doc, m.page)).bounds;
         const box = drawn.width || drawn.height ? drawn : boundsOf(m.points);
         const tall = Math.max(box.height * 1.3, (box.width * 1.3 * THUMB.height) / THUMB.width, 40);
         const wide = (tall * THUMB.width) / THUMB.height;

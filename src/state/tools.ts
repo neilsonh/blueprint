@@ -6,9 +6,9 @@ import { backend } from "../bridge";
 import { cutoutsFit, ellipseCutout } from "../markup/cutouts";
 import { fitToText, handlesOf, moveBy, moveHandle, textBoxIndex } from "../markup/edit";
 import { graphicsOf } from "../markup/graphics";
-import { topmost } from "../markup/paint";
+import { innermost, topmost } from "../markup/paint";
 import { isSnapshot, pictureOf, sizeInPoints, takePicture } from "../markup/pictures";
-import { CLOSED, createMarkup, CUTTABLE, FREEHAND, MEASURES, SNAPS, TEXTUAL, VERTEX_DRAWN, type LinkTarget, type Markup, type MarkupKind } from "../markup/types";
+import { CLOSED, createMarkup, CUTTABLE, FREEHAND, MEASURES, NEEDS_SCALE, SNAPS, TEXTUAL, VERTEX_DRAWN, type LinkTarget, type Markup, type MarkupKind } from "../markup/types";
 import { addMarkups, finishEditing, goToPage, putMarkups } from "./documents";
 import { readCamera, readView } from "./cameras";
 import { fail, activeDoc, activePage, get, scaleOf, selected, set, setSettings, styleFor, type ChestItem, type Draft, type LabelPlan, type Tool } from "./store";
@@ -73,7 +73,7 @@ export function follow({ url, page }: LinkTarget) {
   else if (url) void backend.openLink(url).catch(fail);
 }
 
-const fppOf = (page: number) => scaleOf(activeDoc(get()), page)?.feetPerPoint ?? null;
+const scaleHere = (page: number) => scaleOf(activeDoc(get()), page);
 
 export function snapping(): boolean {
   const { tool, settings } = get();
@@ -202,7 +202,7 @@ function commit(kind: MarkupKind, page: number, points: PagePoint[], change: Par
   remember(made, preset);
   const keep = holds(kind);
   const typing = TEXTUAL.has(kind) && kind !== "stamp" && !made.text;
-  set({ draft: null, selection: FREEHAND.has(kind) && keep ? [] : [made.id], editing: typing ? made.id : null, snapped: null, ...(keep ? {} : { tool: { kind: "pan" } }) });
+  set({ draft: null, selection: FREEHAND.has(kind) && keep ? [] : [made.id], editing: typing ? made.id : null, snapped: null, ...(keep ? {} : { tool: { kind: "pan" } }), ...(NEEDS_SCALE.has(kind) && !scaleHere(page) ? { dialog: { kind: "scale", distance: null, pages: [page] } } : {}) });
 }
 
 const updateDraft = (change: Partial<Draft>) => set((s) => (s.draft ? { draft: { ...s.draft, ...change } } : {}));
@@ -261,7 +261,11 @@ function handleUnder(input: Input): { markup: Markup; handle: string; cursor: st
   return best && { markup, handle: best.handle, cursor: best.cursor, slip: best.slip };
 }
 
-const markupUnder = (input: Input) => get().markupsHidden ? null : topmost(activeDoc(get())?.present.markups ?? [], input.page, input.raw, fppOf(input.page), REACH_PX / input.zoom);
+const touched = (input: Input) => get().markupsHidden ? null : topmost(activeDoc(get())?.present.markups ?? [], input.page, input.raw, scaleHere(input.page), REACH_PX / input.zoom);
+
+const enclosing = (input: Input) => (get().markupsHidden || linkAt(input.page, input.raw) ? null : innermost(activeDoc(get())?.present.markups ?? [], input.page, input.raw));
+
+const markupUnder = (input: Input) => touched(input) ?? enclosing(input);
 
 const caret = (input: Input) => {
   const chars = surroundings(input.page)?.chars;
@@ -293,7 +297,8 @@ export function press(input: Input): Grip {
       drag = { kind: "handle", original: handle.markup, handle: handle.handle, slip: handle.slip, moved: false };
       return "tool";
     }
-    const under = markupUnder(input);
+    const around = enclosing(input);
+    const under = touched(input) ?? (around && s.selection.includes(around.id) ? around : null);
     if (under) {
       const chosen = s.selection.includes(under.id);
       if (tool.kind === "pan" && !chosen) return "pan";
@@ -488,7 +493,7 @@ export function release(input: Input) {
     if (!lasso || !doc || distance(lasso.a, lasso.b) * input.zoom < DRAG_PX) return void clickAt(input);
     const area = rectOf(lasso.a, lasso.b);
     const touching = lasso.b.x < lasso.a.x;
-    const found = doc.present.markups.filter((markup) => markup.page === input.page && captured(area, graphicsOf(markup, fppOf(input.page)).bounds, touching));
+    const found = doc.present.markups.filter((markup) => markup.page === input.page && captured(area, graphicsOf(markup, scaleHere(input.page)).bounds, touching));
     return void set({ selection: [...new Set([...current.keep, ...found.map((markup) => markup.id)])] });
   }
   if (current.kind === "region") {
@@ -578,4 +583,4 @@ export function selectUnder(input: Input) {
   return under;
 }
 
-export const boundsOfMarkup = (markup: Markup): Rect => graphicsOf(markup, fppOf(markup.page)).bounds ?? boundsOf(markup.points);
+export const boundsOfMarkup = (markup: Markup): Rect => graphicsOf(markup, scaleHere(markup.page)).bounds ?? boundsOf(markup.points);

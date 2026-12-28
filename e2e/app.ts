@@ -73,6 +73,6 @@ export async function everyRow(page: Page) {
 
 export async function pickScale(page: Page, label: string) {
   await page.getByRole("button", { name: "Scale Not Set" }).last().click();
-  await page.getByRole("dialog").getByRole("combobox").selectOption(label);
-  await page.getByRole("dialog").getByRole("button", { name: "Set Scale" }).click();
+  await page.getByRole("dialog").getByRole("combobox", { name: "Scale" }).selectOption(label);
+  await page.getByRole("dialog").getByRole("button", { name: "Apply Scale" }).click();
 }

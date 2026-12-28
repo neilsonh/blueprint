@@ -1,9 +1,11 @@
 import type { Camera } from "../engine/camera";
-import { grow, inRect, type PagePoint, type Rect } from "../engine/geometry";
+import { boundsOf, distance, grow, inRect, pointInPolygon, type PagePoint, type Rect } from "../engine/geometry";
+import type { SheetScale } from "../engine/scale";
 import { cssFont, graphicsOf, type PathOp } from "./graphics";
 import { cutoutAt } from "./cutouts";
+import { circleOf } from "./measure";
 import { pictureOf } from "./pictures";
-import { WHOLE, type Markup } from "./types";
+import { CLOSED, MEASURES, WHOLE, type Markup } from "./types";
 
 const paths = new WeakMap<PathOp, Path2D>();
 
@@ -25,8 +27,8 @@ export function enterPage(ctx: CanvasRenderingContext2D, camera: Camera, dpr: nu
   ctx.setTransform(camera.zoom * dpr, 0, 0, camera.zoom * dpr, camera.x * dpr, camera.y * dpr);
 }
 
-export function paintMarkup(ctx: CanvasRenderingContext2D, markup: Markup, feetPerPoint: number | null, zoom: number, visible?: Rect) {
-  const { ops, bounds } = graphicsOf(markup, feetPerPoint);
+export function paintMarkup(ctx: CanvasRenderingContext2D, markup: Markup, scale: SheetScale | null, zoom: number, visible?: Rect) {
+  const { ops, bounds } = graphicsOf(markup, scale);
   if (visible && (bounds.x > visible.x + visible.width || bounds.y > visible.y + visible.height || bounds.x + bounds.width < visible.x || bounds.y + bounds.height < visible.y)) return;
   for (const op of ops) {
     ctx.save();
@@ -71,8 +73,8 @@ export function paintMarkup(ctx: CanvasRenderingContext2D, markup: Markup, feetP
 
 let probe: CanvasRenderingContext2D | null = null;
 
-export function hits(markup: Markup, point: PagePoint, feetPerPoint: number | null, reach: number): boolean {
-  const { ops, bounds } = graphicsOf(markup, feetPerPoint);
+export function hits(markup: Markup, point: PagePoint, scale: SheetScale | null, reach: number): boolean {
+  const { ops, bounds } = graphicsOf(markup, scale);
   if (!inRect(grow(bounds, reach), point)) return false;
   if (WHOLE.has(markup.kind) || cutoutAt(markup, point) >= 0) return true;
   probe ??= document.createElement("canvas").getContext("2d");
@@ -91,10 +93,27 @@ export function hits(markup: Markup, point: PagePoint, feetPerPoint: number | nu
   return false;
 }
 
-export function topmost(markups: Markup[], page: number, point: PagePoint, feetPerPoint: number | null, reach: number): Markup | null {
+export function topmost(markups: Markup[], page: number, point: PagePoint, scale: SheetScale | null, reach: number): Markup | null {
   for (let i = markups.length - 1; i >= 0; i--) {
     const markup = markups[i]!;
-    if (markup.page === page && hits(markup, point, feetPerPoint, reach)) return markup;
+    if (markup.page === page && hits(markup, point, scale, reach)) return markup;
   }
   return null;
+}
+
+export function surrounds(markup: Markup, point: PagePoint): boolean {
+  if (!MEASURES.has(markup.kind)) return false;
+  if (CLOSED.has(markup.kind)) return pointInPolygon(point, markup.points);
+  const circle = circleOf(markup);
+  return !!circle && distance(circle.center, point) <= circle.radius;
+}
+
+const sizeOf = (markup: Markup) => {
+  const box = circleOf(markup) ? { width: circleOf(markup)!.radius * 2, height: circleOf(markup)!.radius * 2 } : boundsOf(markup.points);
+  return box.width * box.height;
+};
+
+export function innermost(markups: Markup[], page: number, point: PagePoint): Markup | null {
+  const around = markups.filter((markup) => markup.page === page && surrounds(markup, point));
+  return around.reduce<Markup | null>((best, markup) => (best && sizeOf(best) < sizeOf(markup) ? best : markup), null);
 }

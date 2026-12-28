@@ -3,11 +3,11 @@ import type { SheetScale } from "../engine/scale";
 import { formatLength } from "../engine/units";
 import { areaCenter } from "./cutouts";
 import { hatchLines } from "./hatches";
-import { captionLines, captionsOf, circleOf, circleThrough, inFeet, labelPoint, measureText } from "./measure";
+import { captionLines, captionsOf, circleOf, circleThrough, frameOf, inFeet, labelPoint, measureText, turnOf } from "./measure";
 import { CLOSED, CUTTABLE, HATCHED, MEASURES, SEGMENTED, SPUN, type Cutout, type Ending, type FontName, type LineStyle, type Markup, type MarkupStyle } from "./types";
 
 export type Segment = ["M" | "L" | "C" | "Z", number[]];
-export type PathOp = { op: "path"; d: Segment[]; stroke?: string; fill?: string; width: number; dash: number[]; strokeAlpha: number; fillAlpha: number; multiply: boolean; clip?: Segment[] };
+export type PathOp = { op: "path"; d: Segment[]; stroke?: string; fill?: string; width: number; dash: number[]; strokeAlpha: number; fillAlpha: number; multiply: boolean; clip?: Segment[]; tint?: number };
 export type TextOp = { op: "text"; x: number; y: number; angle: number; size: number; font: string; color: string; text: string; alpha: number };
 export type ImageOp = { op: "image"; picture: string; x: number; y: number; width: number; height: number; turns: number; angle?: number; alpha: number };
 export type Op = PathOp | TextOp | ImageOp;
@@ -202,11 +202,12 @@ export function captionSpot(markup: Markup): { at: PagePoint; height: number } {
   const height = count * style.fontSize * LINE_HEIGHT;
   if (!style.centroid || !CUTTABLE.has(markup.kind)) return { at: labelPoint(markup), height };
   const center = areaCenter(markup);
-  return { at: { x: center.x, y: center.y + centroidSize(style) * 1.6 + height / 2 }, height };
+  return { at: spin({ x: center.x, y: center.y + centroidSize(style) * 1.6 + height / 2 }, center, turnOf(markup)), height };
 }
 
-function spinOp(op: Op, around: PagePoint, degrees: number): Op {
-  const turn = (d: Segment[]) => d.map(([command, values]): Segment => {
+function spinPath(d: Segment[], around: PagePoint, degrees: number): Segment[] {
+  if (!degrees) return d;
+  return d.map(([command, values]): Segment => {
     const out: number[] = [];
     for (let i = 0; i + 1 < values.length; i += 2) {
       const p = spin({ x: values[i]!, y: values[i + 1]! }, around, degrees);
@@ -214,6 +215,10 @@ function spinOp(op: Op, around: PagePoint, degrees: number): Op {
     }
     return [command, out];
   });
+}
+
+function spinOp(op: Op, around: PagePoint, degrees: number): Op {
+  const turn = (d: Segment[]) => spinPath(d, around, degrees);
   if (op.op === "path") return { ...op, d: turn(op.d), ...(op.clip ? { clip: turn(op.clip) } : {}) };
   if (op.op === "image") return { ...op, angle: (degrees * Math.PI) / 180 };
   return { ...op, ...spin(op, around, degrees), angle: op.angle + (degrees * Math.PI) / 180 };
@@ -248,7 +253,7 @@ function straight(markup: Markup, scale: SheetScale | null): Op[] {
   const filled = (d: Segment[], box: Rect) => {
     if (!style.hatch || !HATCHED.has(kind)) return path(d, { fill });
     if (fill) path(d, { fill, stroke: undefined });
-    for (const lines of hatchLines(style.hatch, box, style.hatchScale ?? 1)) path(lines.d, { clip: d, stroke: style.hatchColor ?? style.color, width: lines.width, dash: lines.dash, strokeAlpha: style.fillOpacity });
+    for (const lines of hatchLines(style.hatch, box, style.hatchScale ?? 1)) path(spinPath(lines.d, middleOf(box), turnOf(markup)), { clip: d, ...(lines.tint ? { tint: lines.tint } : {}), stroke: style.hatchColor ?? style.color, width: lines.width, dash: lines.dash, strokeAlpha: style.fillOpacity });
     path(d);
   };
   const put = (text: string, x: number, y: number, extra: Partial<TextOp> = {}) => {
@@ -287,7 +292,7 @@ function straight(markup: Markup, scale: SheetScale | null): Op[] {
     if (style.caption === false) return;
     const lines = captionLines(markup, scale);
     const { at } = captionSpot(markup);
-    const angle = ((markup.captionTurned ?? 0) * Math.PI) / 180;
+    const angle = ((turnOf(markup) + (markup.captionTurned ?? 0)) * Math.PI) / 180;
     lines.forEach((text, i) => {
       const down = (i - (lines.length - 1) / 2) * style.fontSize * LINE_HEIGHT;
       centered(text, { x: at.x - Math.sin(angle) * down, y: at.y + Math.cos(angle) * down }, angle);
@@ -447,7 +452,7 @@ function straight(markup: Markup, scale: SheetScale | null): Op[] {
     }
     default: {
       const d = [...line(points, CLOSED.has(kind)), ...(markup.cutouts ?? []).flatMap(cutoutPath)];
-      if (CLOSED.has(kind) && kind !== "perimeter") filled(d, boundsOf(points));
+      if (CLOSED.has(kind) && kind !== "perimeter") filled(d, frameOf(markup));
       else path(d);
       if (MEASURES.has(kind) && points.length > 1) label();
       if (SEGMENTED.has(kind)) segments();

@@ -223,6 +223,12 @@ export function setLabels(changed: Map<number, string>) {
   if (doc && [...changed].some(([page, label]) => doc.pages[page - 1]?.label !== label)) record((snapshot) => ({ ...snapshot, labels: doc.pages.map((page, i) => changed.get(i + 1) ?? page.label) }));
 }
 
+let step: { doc: number; past: Snapshot[] } | null = null;
+export function oneStep(on: boolean) {
+  const doc = activeDoc(get());
+  step = on && doc ? { doc: doc.id, past: [...doc.past.slice(-HISTORY), doc.present] } : null;
+}
+
 export function record(change: (snapshot: Snapshot) => Snapshot) {
   const doc = activeDoc(get());
   if (!doc) return;
@@ -230,7 +236,7 @@ export function record(change: (snapshot: Snapshot) => Snapshot) {
   const next = change(doc.present);
   if (next === doc.present) return;
   showNatives(doc, next);
-  changeDoc(doc.id, { past: [...doc.past.slice(-HISTORY), doc.present], present: next, future: [], pages: labeled(doc, next), bookmarks: marksOf(doc, next) });
+  changeDoc(doc.id, { past: step?.doc === doc.id ? step.past : [...doc.past.slice(-HISTORY), doc.present], present: next, future: [], pages: labeled(doc, next), bookmarks: marksOf(doc, next) });
 }
 
 const touched = (markup: Markup): Markup => ({ ...markup, native: false, modified: new Date().toISOString() });

@@ -1,6 +1,7 @@
-import { boundsOf, constrainOrtho, middleOf, rectOf, spin, type PagePoint, type Rect } from "../engine/geometry";
+import { constrainOrtho, middleOf, rectOf, spin, type PagePoint, type Rect } from "../engine/geometry";
 import { moveCutout } from "./cutouts";
 import { captionSpot, dimensionLine, textHeight } from "./graphics";
+import { frameOf, turnOf } from "./measure";
 import { BOXES, MEASURES, SPUN, TURNS, type Markup } from "./types";
 
 export const mapPoints = (markup: Markup, move: (p: PagePoint) => PagePoint): Markup => ({ ...markup, points: markup.points.map(move), ...(markup.cutouts ? { cutouts: markup.cutouts.map((cutout) => ({ ...cutout, points: cutout.points.map(move) })) } : {}) });
@@ -20,11 +21,13 @@ const SIDES: [string, number, number, string][] = [
 ];
 
 const boxHandles = (prefix: string, box: Rect): Handle[] => SIDES.map(([side, fx, fy, cursor]) => ({ id: `${prefix}:${side}`, at: { x: box.x + box.width * fx, y: box.y + box.height * fy }, cursor }));
-const around = (points: PagePoint[]): Handle[] => {
-  const box = boundsOf(points);
+const turnedAll = (handles: Handle[], middle: PagePoint, turned: number): Handle[] =>
+  turned ? handles.map((handle) => ({ ...handle, at: spin(handle.at, middle, turned), ...(handle.out ? { out: spin(handle.out, { x: 0, y: 0 }, turned) } : {}) })) : handles;
+const around = (markup: Markup): Handle[] => {
+  const box = frameOf(markup);
   const corners = boxHandles("all", box).filter((handle) => handle.id.length === 6);
   const placed = corners.map((handle) => ({ ...handle, out: { x: handle.at.x > box.x ? OUTSET : -OUTSET, y: handle.at.y > box.y ? OUTSET : -OUTSET } }));
-  return [...placed, { id: "turn:", at: { x: box.x + box.width / 2, y: box.y }, out: { x: 0, y: -TURN_REACH }, cursor: "grab" }];
+  return turnedAll([...placed, { id: "turn:", at: { x: box.x + box.width / 2, y: box.y }, out: { x: 0, y: -TURN_REACH }, cursor: "grab" }], middleOf(box), turnOf(markup));
 };
 const pointHandle = (at: PagePoint, i: number): Handle => ({ id: `p:${i}`, at, cursor: "crosshair" });
 const cutoutHandles = (markup: Markup): Handle[] => (markup.cutouts ?? []).flatMap((cutout, n) => cutout.points.map((at, i): Handle => ({ id: `c:${n}.${i}`, at, cursor: cutout.round && i === 0 ? "move" : "crosshair" })));
@@ -32,7 +35,7 @@ const cutoutHandles = (markup: Markup): Handle[] => (markup.cutouts ?? []).flatM
 function captionHandle(markup: Markup): Handle[] {
   if (!MEASURES.has(markup.kind) || markup.style.caption === false) return [];
   const { at, height } = captionSpot(markup);
-  const turned = markup.captionTurned ?? 0;
+  const turned = turnOf(markup) + (markup.captionTurned ?? 0);
   return [{ id: "caption:", at: spin({ x: at.x, y: at.y - height / 2 }, at, turned), out: spin({ x: 0, y: -CAPTION_REACH }, { x: 0, y: 0 }, turned), cursor: "grab" }];
 }
 
@@ -42,7 +45,7 @@ export function turnBy(markup: Markup, degrees: number): Markup {
   if (markup.locked) return markup;
   const turned = degreesOf((markup.turned ?? 0) + degrees);
   if (SPUN.has(markup.kind)) return { ...markup, turned };
-  const middle = middleOf(boundsOf(markup.points));
+  const middle = middleOf(frameOf(markup));
   return { ...mapPoints(markup, (p) => spin(p, middle, degrees)), turned };
 }
 
@@ -61,14 +64,14 @@ export function handlesOf(markup: Markup): Handle[] {
   if (markup.locked || kind === "texthighlight") return [];
   if (BOXES.has(kind)) {
     const box = rectOf(points[0]!, points[1]!);
-    const [middle, turned] = [middleOf(box), markup.turned ?? 0];
+    const middle = middleOf(box);
     const handles = boxHandles("0", box);
     if (SPUN.has(kind)) handles.push({ id: "turn:", at: { x: middle.x, y: box.y }, out: { x: 0, y: -TURN_REACH }, cursor: "grab" });
-    return turned ? handles.map((handle) => ({ ...handle, at: spin(handle.at, middle, turned), ...(handle.out ? { out: spin(handle.out, { x: 0, y: 0 }, turned) } : {}) })) : handles;
+    return turnedAll(handles, middle, markup.turned ?? 0);
   }
   if (kind === "callout") return [pointHandle(points[0]!, 0), ...boxHandles("1", rectOf(points[1]!, points[2]!))];
   if (kind === "cloudplus") return [...boxHandles("0", rectOf(points[0]!, points[1]!)), ...boxHandles("2", rectOf(points[2]!, points[3]!))];
-  if (TURNS.has(kind)) return [...around(points), ...(kind === "pen" || kind === "highlight" ? [] : points.map(pointHandle)), ...cutoutHandles(markup), ...captionHandle(markup)];
+  if (TURNS.has(kind)) return [...around(markup), ...(kind === "pen" || kind === "highlight" ? [] : points.map(pointHandle)), ...cutoutHandles(markup), ...captionHandle(markup)];
   if (kind === "length" || kind === "dimension") {
     const dim = dimensionLine(points);
     return [pointHandle(points[0]!, 0), pointHandle(points[1]!, 1), { id: "offset", at: { x: (dim.from.x + dim.to.x) / 2, y: (dim.from.y + dim.to.y) / 2 }, cursor: "move" }];
@@ -97,22 +100,32 @@ function angleTo(middle: PagePoint, to: PagePoint, shift: boolean): number {
   return shift ? Math.round(raw / TURN_STEP) * TURN_STEP : raw;
 }
 
+function reframe(markup: Markup, next: Rect): Markup {
+  const [box, turned] = [frameOf(markup), turnOf(markup)];
+  const [before, after] = [middleOf(box), middleOf(next)];
+  const [sx, sy] = [box.width ? next.width / box.width : 1, box.height ? next.height / box.height : 1];
+  return mapPoints(markup, (p) => {
+    const flat = spin(p, before, -turned);
+    return spin({ x: next.x + (flat.x - box.x) * sx, y: next.y + (flat.y - box.y) * sy }, after, turned);
+  });
+}
+
 export function moveHandle(markup: Markup, handle: string, to: PagePoint, shift: boolean): Markup {
   const [prefix, rest] = handle.split(":") as [string, string];
   const points = [...markup.points];
   if (prefix === "offset") return { ...markup, points: [points[0]!, points[1]!, to] };
   if (prefix === "turn") {
-    const angle = angleTo(middleOf(boundsOf(points)), to, shift);
-    return turnBy(markup, SPUN.has(markup.kind) ? angle - (markup.turned ?? 0) : angle);
+    return turnBy(markup, angleTo(middleOf(frameOf(markup)), to, shift) - (markup.turned ?? 0));
   }
   if (prefix === "caption") {
-    return { ...markup, captionTurned: degreesOf(angleTo(captionSpot(markup).at, to, shift)) };
+    return { ...markup, captionTurned: degreesOf(angleTo(captionSpot(markup).at, to, shift) - turnOf(markup)) };
   }
   if (prefix === "all") {
-    const box = boundsOf(points);
-    const next = stretch(box, rest, to, shift);
-    const [sx, sy] = [box.width ? next.width / box.width : 1, box.height ? next.height / box.height : 1];
-    return mapPoints(markup, (p) => ({ x: next.x + (p.x - box.x) * sx, y: next.y + (p.y - box.y) * sy }));
+    const box = frameOf(markup);
+    const [middle, turned] = [middleOf(box), turnOf(markup)];
+    const next = stretch(box, rest, spin(to, middle, -turned), shift);
+    const placed = spin(middleOf(next), middle, turned);
+    return reframe(markup, { ...next, x: placed.x - next.width / 2, y: placed.y - next.height / 2 });
   }
   if (prefix === "c") {
     const [n, i] = rest.split(".").map(Number) as [number, number];
@@ -165,8 +178,5 @@ export function fitToText(markup: Markup): Markup {
 
 export function placeBounds(markup: Markup, change: Partial<Rect>): Markup {
   if (markup.locked) return markup;
-  const box = boundsOf(markup.points);
-  const next = { ...box, ...change };
-  const [sx, sy] = [box.width ? next.width / box.width : 1, box.height ? next.height / box.height : 1];
-  return mapPoints(markup, (p) => ({ x: next.x + (p.x - box.x) * sx, y: next.y + (p.y - box.y) * sy }));
+  return reframe(markup, { ...frameOf(markup), ...change });
 }

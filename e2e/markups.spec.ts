@@ -277,7 +277,9 @@ test("rotation, hatch, centroid, captions, text styles and replies are saved", a
   await box("Rotation").press("Enter");
   await box("Label").fill("Slab");
   await box("Label").press("Enter");
-  await panel.getByRole("combobox", { name: "Hatch" }).selectOption("Brick");
+  await panel.getByRole("button", { name: "Hatch", exact: true }).click();
+  await page.screenshot({ path: info.outputPath("hatches.png") });
+  await page.getByRole("menuitem", { name: "Brick", exact: true }).click();
   await panel.getByRole("checkbox", { name: "Show Centroid" }).check();
   await panel.getByRole("checkbox", { name: "Show Segment Values" }).check();
   await panel.getByRole("radio", { name: "Align Horizontally" }).check();
@@ -292,6 +294,13 @@ test("rotation, hatch, centroid, captions, text styles and replies are saved", a
   await box("Rotation").fill("30");
   await box("Rotation").press("Enter");
   await expect(box("Rotation")).toHaveValue("30");
+  const up = (await panel.getByRole("button", { name: "Rotation up" }).boundingBox())!;
+  await page.mouse.move(up.x + up.width / 2, up.y + up.height / 2);
+  await page.mouse.down();
+  await expect.poll(async () => Number(await box("Rotation").inputValue())).toBeGreaterThan(40);
+  await page.mouse.up();
+  await page.keyboard.press(`${mod}+z`);
+  await expect(box("Rotation")).toHaveValue("30");
   await panel.getByRole("button", { name: "(0) Replies" }).click();
   await page.keyboard.type("Check this");
   await page.keyboard.press("Enter");
@@ -300,7 +309,8 @@ test("rotation, hatch, centroid, captions, text styles and replies are saved", a
   await page.keyboard.press("Escape");
   await page.locator(".tool-bar").getByRole("button", { name: /^Rectangle/ }).first().click();
   await dragOn(page, [0.6, 0.3], [0.8, 0.4]);
-  await panel.getByRole("combobox", { name: "Hatch" }).selectOption("Dots");
+  await panel.getByRole("button", { name: "Hatch", exact: true }).click();
+  await page.getByRole("menuitem", { name: "20% Dots" }).click();
   await box("Rotation").fill("45");
   await box("Rotation").press("Enter");
   await page.screenshot({ path: info.outputPath("rectangle.png") });
@@ -312,7 +322,7 @@ test("rotation, hatch, centroid, captions, text styles and replies are saved", a
   await expect(page.locator(".list-row.reply")).toContainText("Check this");
   await page.locator(".list-row", { hasText: "Area Measurement" }).last().click();
   await expect(box("Rotation")).toHaveValue("30");
-  await expect(panel.getByRole("combobox", { name: "Hatch" })).toHaveValue("Brick");
+  await expect(panel.getByRole("button", { name: "Hatch", exact: true })).toHaveText("Brick");
   await page.waitForTimeout(400);
   await page.screenshot({ path: info.outputPath("reopened.png") });
   await page.locator(".list-row.reply").click({ button: "right" });

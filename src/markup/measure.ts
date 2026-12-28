@@ -1,8 +1,8 @@
-import { boundsOf, centroid, distance, polygonArea, polygonPerimeter, polylineLength, type PagePoint } from "../engine/geometry";
+import { boundsOf, centroid, distance, middleOf, polygonArea, polygonPerimeter, polylineLength, spin, type PagePoint, type Rect } from "../engine/geometry";
 import type { SheetScale } from "../engine/scale";
 import { formatLength } from "../engine/units";
 import { netArea } from "./cutouts";
-import { CAPTIONS, type Caption, type Markup, type MarkupKind } from "./types";
+import { CAPTIONS, TURNS, type Caption, type Markup, type MarkupKind } from "./types";
 
 export type Circle = { center: PagePoint; radius: number };
 
@@ -113,6 +113,17 @@ export function captionLines(markup: Markup, scale: SheetScale | null): string[]
   if (!quantityOf(markup, scale)) return [...label, measureText(markup, scale)];
   const readings = new Map(readingsOf(markup, scale));
   return [...label, ...CAPTIONS.filter((name) => name !== "Label" && chosen.includes(name)).flatMap((name) => readings.get(name) ?? [])];
+}
+
+export const turnOf = (markup: Markup) => (TURNS.has(markup.kind) ? (markup.turned ?? 0) : 0);
+
+export function frameOf(markup: Markup): Rect {
+  const turned = turnOf(markup);
+  if (!turned) return boundsOf(markup.points);
+  const pivot = markup.points[0]!;
+  const box = boundsOf(markup.points.map((p) => spin(p, pivot, -turned)));
+  const middle = spin(middleOf(box), pivot, turned);
+  return { ...box, x: middle.x - box.width / 2, y: middle.y - box.height / 2 };
 }
 
 export function labelPoint(markup: Markup): PagePoint {

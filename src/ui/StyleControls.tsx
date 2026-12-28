@@ -1,10 +1,11 @@
 import { CaretDown, CaretUp, Eyedropper } from "@phosphor-icons/react";
 import { Popover } from "radix-ui";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { fitToText } from "../markup/edit";
 import { captionsFor, captionsOf } from "../markup/measure";
 import { ENDED, FILLABLE, HATCHED, HATCHES, MEASURES, SEGMENTED, TEXTUAL, type Align, type Ending, type FontName, type Hatch, type LineStyle, type MarkupKind, type MarkupStyle } from "../markup/types";
-import { putMarkups } from "../state/documents";
+import { hatchLines } from "../markup/hatches";
+import { oneStep, putMarkups } from "../state/documents";
 import { get, selected, set, setSettings, styleFor, useSlice, useStore } from "../state/store";
 import { showMenu } from "./ContextMenu";
 import { Chevron, ICONS } from "./glyphs";
@@ -91,6 +92,8 @@ export function ColorButton({ label, value, none, onPick }: { label: string; val
   );
 }
 
+const HOLD_MS = 350;
+const HOLD_STEP_MS = 40;
 export const saves = (event: React.KeyboardEvent) => (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s";
 
 type NumberProps = { label: string; value: number; min: number; max: number; step: number; digits?: number; suffix?: string; plain?: boolean; onChange: (value: number) => void };
@@ -98,6 +101,34 @@ type NumberProps = { label: string; value: number; min: number; max: number; ste
 export function NumberField({ label, value, min, max, step, digits = 0, suffix = "", plain = false, onChange }: NumberProps) {
   const [text, setText] = useState<string | null>(null);
   const put = (next: number) => onChange(Math.min(max, Math.max(min, Math.round(next * 10000) / 10000)));
+  const nudge = useRef((_by: number) => {});
+  nudge.current = (by) => put(value + by);
+  const timer = useRef(0);
+  const stop = () => {
+    if (!timer.current) return;
+    window.clearTimeout(timer.current);
+    timer.current = 0;
+    oneStep(false);
+  };
+  useEffect(() => stop, []);
+  const held = (by: number) => ({
+    onPointerDown: (event: React.PointerEvent) => {
+      if (event.button !== 0 || timer.current) return;
+      const again = (wait: number) => {
+        timer.current = window.setTimeout(() => {
+          nudge.current(by);
+          again(HOLD_STEP_MS);
+        }, wait);
+      };
+      oneStep(true);
+      again(HOLD_MS);
+      nudge.current(by);
+    },
+    onPointerUp: stop,
+    onPointerLeave: stop,
+    onPointerCancel: stop,
+    onClick: (event: React.MouseEvent) => event.detail === 0 && nudge.current(by),
+  });
   const commit = () => {
     const next = Number(text?.replace(suffix, ""));
     if (text?.trim() && Number.isFinite(next)) put(next);
@@ -107,8 +138,8 @@ export function NumberField({ label, value, min, max, step, digits = 0, suffix =
     <span className={`boxed number${plain ? " plain" : ""}`}>
       {!plain && (
         <span className="spin">
-          <button tabIndex={-1} aria-label={`${label} up`} onClick={() => put(value + step)}><CaretUp size={9} /></button>
-          <button tabIndex={-1} aria-label={`${label} down`} onClick={() => put(value - step)}><CaretDown size={9} /></button>
+          <button tabIndex={-1} aria-label={`${label} up`} {...held(step)}><CaretUp size={9} /></button>
+          <button tabIndex={-1} aria-label={`${label} down`} {...held(-step)}><CaretDown size={9} /></button>
         </span>
       )}
       <input
@@ -204,11 +235,26 @@ export function SizePicker({ value }: { value: number }) {
 
 const ALIGNS: [Align, string][] = [["left", "Align Left"], ["center", "Align Center"], ["right", "Align Right"]];
 
+const SAMPLE = { x: 0, y: 0, width: 54, height: 26 };
+const HatchSample = ({ name }: { name: Hatch | null }) => (
+  <svg className="hatch-sample" width={SAMPLE.width} height={SAMPLE.height} aria-hidden="true" stroke="currentColor" strokeLinecap="round">
+    {name && hatchLines(name, SAMPLE, 1).map(({ d, dash, width, tint }, i) => <path key={i} d={d.map(([command, values]) => command + values.join(" ")).join("")} strokeDasharray={dash.join(" ")} strokeWidth={tint ? width * 0.8 : 1} />)}
+  </svg>
+);
+
 export const HatchPicker = ({ value }: { value: Hatch | null | undefined }) => (
-  <select aria-label="Hatch" value={value ?? ""} onChange={(event) => changeStyle({ hatch: (event.target.value || null) as Hatch | null })}>
-    <option value="">None</option>
-    {HATCHES.map((name) => <option key={name}>{name}</option>)}
-  </select>
+  <button
+    className="boxed choice hatch-picker"
+    aria-label="Hatch"
+    onClick={(event) => {
+      const { left, bottom } = event.currentTarget.getBoundingClientRect();
+      const entry = (name: Hatch | null) => ({ label: name ?? "None", detail: <HatchSample name={name} />, checked: (value ?? null) === name, run: () => changeStyle({ hatch: name }) });
+      showMenu(left, bottom + 2, [entry(null), "-", ...HATCHES.map(entry)]);
+    }}
+  >
+    {value ?? "None"}
+    <Chevron size={13} />
+  </button>
 );
 
 export function CaptionEdit({ kind, style }: { kind: MarkupKind; style: MarkupStyle }) {

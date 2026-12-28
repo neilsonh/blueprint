@@ -1,10 +1,9 @@
 import { CaretDown, CaretRight, CaretUp, X } from "@phosphor-icons/react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { boundsOf } from "../engine/geometry";
 import { PRESETS } from "../engine/scale";
 import { placeBounds, turnBy } from "../markup/edit";
-import { formatQuantity, measureText, quantityOf, type Quantity } from "../markup/measure";
+import { formatQuantity, frameOf, measureText, quantityOf, type Quantity } from "../markup/measure";
 import { CUTTABLE, ENDED, FILLABLE, LABELS, MEASURES, SPUN, STATUSES, TURNS, type Markup, type Status } from "../markup/types";
 import { runCommand } from "../state/commands";
 import { putMarkups, setScale, startReply } from "../state/documents";
@@ -121,7 +120,7 @@ function Layout({ one }: { one: Markup }) {
       </>
     );
   }
-  const box = boundsOf(one.points);
+  const box = frameOf(one);
   return (
     <>
       {inches("X", box.x, (x) => placeBounds(one, { x }))}

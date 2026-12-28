@@ -3,23 +3,30 @@ import { boundsOf, distance, grow, inRect, middleOf, pointInPolygon, rectOf, spi
 import type { SheetScale } from "../engine/scale";
 import { cssFont, graphicsOf, type Segment } from "./graphics";
 import { cutoutAt } from "./cutouts";
+import { hatchInView } from "./hatches";
 import { circleOf } from "./measure";
 import { pictureOf } from "./pictures";
 import { CLOSED, MEASURES, WHOLE, type Markup } from "./types";
 
+const BLURS = 3;
 const paths = new WeakMap<Segment[], Path2D>();
 
 function pathOf(d: Segment[]): Path2D {
-  let path = paths.get(d);
-  if (path) return path;
-  path = new Path2D();
+  const known = paths.get(d);
+  if (known) return known;
+  const path = tracedFrom(d);
+  paths.set(d, path);
+  return path;
+}
+
+function tracedFrom(d: Segment[]): Path2D {
+  const path = new Path2D();
   for (const [command, v] of d) {
     if (command === "M") path.moveTo(v[0]!, v[1]!);
     else if (command === "L") path.lineTo(v[0]!, v[1]!);
     else if (command === "C") path.bezierCurveTo(v[0]!, v[1]!, v[2]!, v[3]!, v[4]!, v[5]!);
     else path.closePath();
   }
-  paths.set(d, path);
   return path;
 }
 
@@ -33,7 +40,14 @@ export function paintMarkup(ctx: CanvasRenderingContext2D, markup: Markup, scale
   for (const op of ops) {
     ctx.save();
     if (op.op === "path") {
-      const path = pathOf(op.d);
+      if (op.tint && op.clip && op.dash[1]! * zoom < BLURS) {
+        ctx.globalAlpha = op.strokeAlpha * op.tint;
+        ctx.fillStyle = op.stroke!;
+        ctx.fill(pathOf(op.clip), "evenodd");
+        ctx.restore();
+        continue;
+      }
+      const path = op.clip && visible ? tracedFrom(hatchInView(op.d, op.dash, grow(visible, op.width))) : pathOf(op.d);
       if (op.clip) ctx.clip(pathOf(op.clip), "evenodd");
       if (op.multiply) ctx.globalCompositeOperation = "multiply";
       if (op.fill) {

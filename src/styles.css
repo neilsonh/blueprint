@@ -215,6 +215,9 @@ button.boxed:hover:not(:disabled) { background: var(--raised); }
 .search-box svg { flex: none; }
 .search-box input:not([type]) { flex: 1; min-width: 0; height: 100%; padding: 0; border: 0; background: none; outline: none; }
 .search-box button { width: 18px; height: 18px; flex: none; display: grid; place-items: center; }
+.hatch-picker { flex: 1; justify-content: space-between; }
+.hatch-sample { display: block; border: 1px solid currentColor; }
+.menu-item .hatch-sample { order: 1; margin-left: auto; }
 .lock-row, .caption-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .caption-row { justify-content: flex-start; }
 .aligns { display: grid; gap: 5px; border: 0; margin: 0; padding: 0 0 0 22px; }

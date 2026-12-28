@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { boundsOf, middleOf, spin } from "../engine/geometry";
+import { boundsOf, middleOf, polygonArea, spin } from "../engine/geometry";
 import { areaCenter } from "./cutouts";
 import { handlesOf, moveHandle, placeBounds, turnBy } from "./edit";
 import { graphicsOf } from "./graphics";
@@ -67,6 +67,10 @@ test("a rotated box keeps its far corner when resized", () => {
 test("typing a rotation and undoing it brings an area back", () => {
   const back = turnBy(turnBy(area, 90), -90);
   expect(back.turned).toBe(0);
+  const text = (markup: typeof area) => graphicsOf(markup, FOOT).ops.flatMap((op) => (op.op === "text" ? [op.angle] : []));
+  expect(text(turnBy(area, 90))).toEqual([Math.PI / 2]);
+  expect(placeBounds(turnBy(area, 30), { width: 80 })).toMatchObject({ turned: 30 });
+  expect(polygonArea(placeBounds(turnBy(area, 30), { width: 80 }).points)).toBeCloseTo(1600);
   back.points.forEach((p, i) => {
     expect(p.x).toBeCloseTo(area.points[i]!.x);
     expect(p.y).toBeCloseTo(area.points[i]!.y);

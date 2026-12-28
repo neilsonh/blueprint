@@ -3,7 +3,8 @@ import { inRect, middleOf, rectOf, spin } from "../engine/geometry";
 import { handlesOf, turnsFreely } from "../markup/edit";
 import { graphicsOf } from "../markup/graphics";
 import { paintMarkup } from "../markup/paint";
-import { createMarkup, SPUN, type Markup } from "../markup/types";
+import { frameOf } from "../markup/measure";
+import { createMarkup, SPUN, TURNS, type Markup } from "../markup/types";
 import { activeDoc, get, scaleOf, styleFor, type Doc } from "../state/store";
 import { draftPoints, linkAt, pictureBox, stampBox, STAMPS, type Input } from "../state/tools";
 
@@ -103,12 +104,13 @@ export function drawScene(ctx: CanvasRenderingContext2D, { doc, page, pane, zoom
     const a = toScreen(bounds);
     ctx.strokeStyle = OUTLINE;
     ctx.setLineDash([3, 2]);
-    if (markup.turned && SPUN.has(markup.kind)) {
-      const box = rectOf(toScreen(markup.points[0]!), toScreen(markup.points[1]!));
+    if (TURNS.has(markup.kind) || (markup.turned && SPUN.has(markup.kind))) {
+      const frame = frameOf(markup);
+      const box = rectOf(toScreen(frame), toScreen({ x: frame.x + frame.width, y: frame.y + frame.height }));
       const corners = [[-PAD, -PAD], [box.width + PAD, -PAD], [box.width + PAD, box.height + PAD], [-PAD, box.height + PAD]] as const;
       ctx.beginPath();
       for (const [x, y] of corners) {
-        const corner = spin({ x: box.x + x, y: box.y + y }, middleOf(box), markup.turned);
+        const corner = spin({ x: box.x + x, y: box.y + y }, middleOf(box), markup.turned ?? 0);
         ctx.lineTo(corner.x, corner.y);
       }
       ctx.closePath();

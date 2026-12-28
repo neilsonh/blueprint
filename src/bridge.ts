@@ -46,9 +46,10 @@ export type PdfAnnotation = {
   dataMatrix: Matrix | null;
   picture: boolean;
   target: LinkTarget;
+  replies: { object: number; author: string; contents: string; created: string; modified: string }[];
 };
 export type DocumentInfo = { pages: PageInfo[]; bookmarks: Bookmark[]; annotations: PdfAnnotation[]; locked: boolean; headers: string[] };
-export type Edits = { markups: object[]; removed: number[]; scales: Record<number, SheetScale | null>; labels: string[] | null; bookmarks: Bookmark[] | null };
+export type Edits = { markups: object[]; removed: number[]; replies: object[]; scales: Record<number, SheetScale | null>; labels: string[] | null; bookmarks: Bookmark[] | null };
 export type PageOp = { kind: "rotate"; pages: number[]; degrees: number } | { kind: "delete" | "flatten"; pages: number[] } | { kind: "insert"; after: number; width: number; height: number; count: number } | { kind: "paste"; after: number; path: string | null } | { kind: "ocr"; read: { page: number; words: { text: string; rect: Rect }[] }[] } | { kind: "resize"; pages: number[]; width: number; height: number; fit: boolean } | { kind: "replace"; pages: number[]; path: string; from: number[]; contentOnly: boolean } | { kind: "headers"; headers: HeaderDrawing[] };
 
 export type OverlayLayer = { id: number; page: number; color: string; matrix: Matrix };

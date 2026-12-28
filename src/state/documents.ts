@@ -2,9 +2,9 @@ import { backend, choosePdf, choosePdfs, chooseTarget, quit, type Edits, type Ha
 import type { Rect } from "../engine/geometry";
 import { PageRenderer } from "../engine/renderer";
 import type { SheetScale } from "../engine/scale";
-import { fromPdf, toPdf } from "../markup/pdf";
+import { fromPdf, toPdf, toPdfDate } from "../markup/pdf";
 import { keepPicture, pictureOf } from "../markup/pictures";
-import { NEEDS_SCALE, type Markup } from "../markup/types";
+import { NEEDS_SCALE, type Markup, type Reply } from "../markup/types";
 import { readCamera } from "./cameras";
 import { inLine, keepNow, settled, type SavedState } from "./recovery";
 import { restartUpdated } from "./updates";
@@ -241,6 +241,15 @@ export function putMarkups(changed: Markup[]) {
   record((snapshot) => ({ ...snapshot, markups: snapshot.markups.map((markup) => byId.get(markup.id) ?? markup) }));
 }
 
+export function startReply(markup: string, reply: string | null = null) {
+  setSettings({ listOpen: true });
+  set({ selection: [markup], replying: { markup, reply } });
+}
+
+export function setReplies(id: string, change: (replies: Reply[]) => Reply[]) {
+  record((snapshot) => ({ ...snapshot, markups: snapshot.markups.map((markup) => (markup.id === id ? { ...markup, replies: change(markup.replies ?? []) } : markup)) }));
+}
+
 export function addMarkups(added: Markup[]) {
   if (added.length) record((snapshot) => ({ ...snapshot, markups: [...snapshot.markups, ...added] }));
 }
@@ -282,9 +291,13 @@ export function editsOf(doc: Doc): Edits {
   const kept = new Set(markups.filter((m) => m.native).map((m) => m.source));
   const originalScale = (page: number) => doc.info?.pages[page - 1]?.scale ?? null;
   const changedScales = Object.entries(scales).filter(([page, scale]) => JSON.stringify(scale) !== JSON.stringify(originalScale(Number(page))));
+  const known = original.filter((note) => imported(doc, note.object));
+  const unread = new Set(markups.filter((m) => m.source !== null && !m.replies).map((m) => m.source));
+  const answered = new Set(markups.flatMap((m) => m.replies ?? []).map((reply) => reply.source));
   return {
     markups: markups.filter((m) => !m.native).map((m) => toPdf(m, scales[m.page] ?? null)),
-    removed: original.filter((note) => imported(doc, note.object) && !kept.has(note.object)).map((note) => note.object),
+    removed: [...known.filter((note) => !kept.has(note.object)), ...known.flatMap((note) => (unread.has(note.object) ? [] : note.replies)).filter((reply) => !answered.has(reply.object))].map((note) => note.object),
+    replies: markups.flatMap((m) => (m.replies ?? []).filter((reply) => reply.source === null).map((reply) => ({ id: reply.id, page: m.page, markup: m.id, parent: m.source, author: reply.author, contents: reply.text, created: toPdfDate(reply.created), modified: toPdfDate(reply.modified) }))),
     scales: Object.fromEntries(changedScales),
     labels,
     bookmarks,

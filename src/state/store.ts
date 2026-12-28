@@ -79,6 +79,7 @@ type State = {
   sticky: boolean;
   selection: string[];
   editing: string | null;
+  replying: { markup: string; reply: string | null } | null;
   draft: Draft | null;
   preview: Markup[] | null;
   lasso: { page: number; a: PagePoint; b: PagePoint } | null;
@@ -157,6 +158,7 @@ export const useStore = create<State>(() => ({
   update: null,
   selection: [],
   editing: null,
+  replying: null,
   draft: null,
   preview: null,
   lasso: null,

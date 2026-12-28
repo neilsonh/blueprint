@@ -5,7 +5,7 @@ import { edgeToward, graphicsOf } from "./graphics";
 import { mapPoints } from "./edit";
 import { measureText } from "./measure";
 import { pictureOf } from "./pictures";
-import { BOXES, createMarkup, defaultStyle, ENDED, MEASURES, NEEDS_SCALE, type Align, type Ending, type Markup, type MarkupKind, type MarkupStyle } from "./types";
+import { BOXES, createMarkup, defaultStyle, ENDED, MEASURES, NEEDS_SCALE, type Align, type Ending, type Markup, type MarkupKind, type MarkupStyle, type Reply } from "./types";
 
 const ALIGNS: Align[] = ["left", "center", "right"];
 
@@ -28,6 +28,8 @@ function invert(m: Matrix): Matrix {
   return [a, b, c, d, -(a * m[4] + c * m[5]), -(b * m[4] + d * m[5])];
 }
 
+const repliesOf = (note: PdfAnnotation): Reply[] => note.replies.map((reply) => ({ id: crypto.randomUUID(), author: reply.author, text: reply.contents, created: fromPdfDate(reply.created), modified: fromPdfDate(reply.modified), source: reply.object }));
+
 function restored(note: PdfAnnotation, page: PageInfo): Markup | null {
   if (!note.data) return null;
   try {
@@ -37,13 +39,13 @@ function restored(note: PdfAnnotation, page: PageInfo): Markup | null {
     const moved = from && from.some((value, i) => Math.abs(value - page.matrix[i]!) > 0.001);
     const back = moved ? invert(page.matrix) : null;
     const style = { ...saved.style, ...(saved.kind === "arrow" && !saved.style.end ? { end: "arrow" as const } : {}), ...(fillApart ? {} : { fillOpacity: saved.style.fillOpacity * saved.style.opacity }) };
-    const own: Markup = { ...saved, style, page: note.page, source: note.object, native: true, ...(saved.kind === "link" ? { target: note.target } : {}) };
+    const own: Markup = { ...saved, style, page: note.page, source: note.object, native: true, replies: repliesOf(note), ...(saved.kind === "link" ? { target: note.target } : {}) };
     if (!moved || !back) return own;
     const here = (p: PagePoint) => apply(back, apply(from, p));
     const [origin, along] = [here({ x: 0, y: 0 }), here({ x: 1, y: 0 })];
     const turned = Math.round(Math.atan2(along.y - origin.y, along.x - origin.x) / (Math.PI / 2));
     const grown = Math.hypot(along.x - origin.x, along.y - origin.y);
-    if (Math.abs(grown - 1) > 1e-6) own.style = { ...style, fontSize: style.fontSize * grown, lineWidth: style.lineWidth * grown };
+    if (Math.abs(grown - 1) > 1e-6) own.style = { ...style, ...(style.hatch ? { hatchScale: (style.hatchScale ?? 1) * grown } : {}), fontSize: style.fontSize * grown, lineWidth: style.lineWidth * grown };
     return { ...mapPoints(own, here), ...(own.kind === "image" ? { turns: ((own.turns ?? 0) + turned + 4) % 4 } : {}) };
   } catch {
     return null;
@@ -137,6 +139,7 @@ export function fromPdf(note: PdfAnnotation, page: PageInfo): Markup | null {
     modified: fromPdfDate(note.modified) || created,
     source: note.object,
     native: true,
+    replies: repliesOf(note),
   };
 }
 
@@ -199,11 +202,12 @@ export function toPdf(markup: Markup, scale: SheetScale | null): object {
   const textual = kind === "text" || kind === "callout";
   const measured = MEASURES.has(kind);
   const written = textual ? markup.text : [measured ? measureText(markup, scale) : markup.text, markup.comment].filter(Boolean).join("\n");
-  const { page: _page, source: _source, native: _native, ...data } = markup;
+  const { page: _page, source: _source, native: _native, replies: _replies, ...data } = markup;
   const box = BOXES.has(kind) || kind === "cloudplus" ? rectOf(points[0]!, points[1]!) : kind === "callout" ? rectOf(points[1]!, points[2]!) : null;
   const strokes = [0, ...markup.breaks].map((start, i) => points.slice(start, [...markup.breaks, points.length][i]));
   return {
     id: markup.id,
+    source: markup.source,
     page: markup.page,
     subtype,
     intent: INTENTS[kind] ?? null,
@@ -213,13 +217,13 @@ export function toPdf(markup: Markup, scale: SheetScale | null): object {
     ink: subtype === "Ink" ? (kind === "count" ? points.map((p) => [p, p]) : strokes) : [],
     quads: kind === "texthighlight" ? points.flatMap((p, i) => (i % 2 ? [rectOf(points[i - 1]!, p)] : [])) : [],
     callout: kind === "callout" ? [points[0]!, edgeToward(box!, points[0]!)] : [],
-    inner: box,
+    inner: markup.turned ? null : box,
     lineEndings: ENDED.has(kind) ? [ENDINGS[style.start ?? "none"], ENDINGS[style.end ?? "none"]] : kind === "radius" ? ["None", "ClosedArrow"] : kind === "length" || kind === "dimension" || kind === "diameter" ? ["ClosedArrow", "ClosedArrow"] : null,
     cloud: kind === "cloud" || kind === "cloudplus",
     color: style.color,
     fill: textual && !style.fill ? null : style.fill,
     width: style.lineWidth,
-    dash: style.lineStyle === "solid" ? [] : (ops.find((op) => op.op === "path" && op.dash.length) as { dash: number[] } | undefined)?.dash ?? [],
+    dash: style.lineStyle === "solid" ? [] : (ops.find((op) => op.op === "path" && !op.clip && op.dash.length) as { dash: number[] } | undefined)?.dash ?? [],
     opacity: style.opacity,
     textColor: style.textColor,
     fontSize: style.fontSize,

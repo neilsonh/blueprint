@@ -1,6 +1,6 @@
 use crate::model::{Matrix, Rect};
 use crate::pages::{inherited, map_rect, numbers};
-use crate::read::annotation_refs;
+use crate::read::{annotation_refs, answers};
 use lopdf::{Dictionary, Document, Object, ObjectId, Stream};
 use std::collections::HashSet;
 use std::fmt::Write as _;
@@ -61,7 +61,10 @@ fn page(doc: &mut Document, page: ObjectId) -> Result<(), String> {
         return Ok(());
     }
     kept.retain(|entry| {
-        let parent = doc.dereference(entry).ok().and_then(|(_, note)| note.as_dict().ok()?.get(b"Parent").ok()?.as_reference().ok());
+        let parent = doc.dereference(entry).ok().and_then(|(_, note)| {
+            let note = note.as_dict().ok()?;
+            note.get(b"Parent").ok().and_then(|parent| parent.as_reference().ok()).or_else(|| answers(doc, note))
+        });
         parent.is_none_or(|id| !baked.contains(&id))
     });
     for form in &forms {

@@ -1,19 +1,20 @@
-import { X } from "@phosphor-icons/react";
+import { ArrowBendDownRight, X } from "@phosphor-icons/react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { formatQuantity, quantityOf } from "../markup/measure";
-import { MEASURES, STATUSES, type Markup, type Status } from "../markup/types";
+import { MEASURES, STATUSES, type Markup, type Reply, type Status } from "../markup/types";
 import { exportList } from "../state/commands";
-import { goToPage, putMarkups, toggleMarkups } from "../state/documents";
-import { activeDoc, get, set, setSettings, useSlice, useStore, type Doc } from "../state/store";
+import { goToPage, putMarkups, setReplies, startReply, toggleMarkups } from "../state/documents";
+import { activeDoc, get, set, setSettings, useSlice, useStore, type Doc, type State } from "../state/store";
 import { boundsOfMarkup } from "../state/tools";
 import { ListToggle } from "./Bars";
-import { showMenu } from "./ContextMenu";
+import { openContextMenu, showMenu } from "./ContextMenu";
 import { Chevron, EyeOff, Funnel, ICONS, Lens, Share, Sliders } from "./glyphs";
 import { Resizer } from "./LeftPanels";
 
 type Item = { markup: Markup; page: string; date: string; words: string; measured: string; value: number };
-type Row = { subject: string; items: Item[] } | Item;
+type Answer = { answer: Reply | null; of: string };
+type Row = { subject: string; items: Item[] } | Item | Answer;
 type Column = { id: string; label: string; width: number; sort: (item: Item) => string | number };
 
 const COLUMNS: Column[] = [
@@ -47,6 +48,39 @@ function itemsOf(doc: Doc): Item[] {
   });
 }
 
+function answersOf(item: Item, replying: State["replying"]): Row[] {
+  const { id, replies = [] } = item.markup;
+  return [item, ...replies.map((answer): Answer => ({ answer, of: id })), ...(replying?.markup === id && !replying.reply ? [{ answer: null, of: id }] : [])];
+}
+
+function ReplyField({ of, answer }: { of: string; answer: Reply | null }) {
+  const [text, setText] = useState(answer?.text ?? "");
+  const done = useRef(false);
+  const finish = (keep: boolean) => {
+    if (done.current) return;
+    done.current = true;
+    const [said, now] = [text.trim(), new Date().toISOString()];
+    set({ replying: null });
+    if (!keep || !said || said === answer?.text) return;
+    if (answer) setReplies(of, (all) => all.map((one) => (one.id === answer.id ? { ...one, id: crypto.randomUUID(), text: said, modified: now, source: null } : one)));
+    else setReplies(of, (all) => [...all, { id: crypto.randomUUID(), author: get().settings.author, text: said, created: now, modified: now, source: null }]);
+  };
+  return (
+    <input
+      autoFocus
+      aria-label="Reply"
+      value={text}
+      onChange={(event) => setText(event.target.value)}
+      onBlur={() => finish(true)}
+      onKeyDown={(event) => {
+        event.stopPropagation();
+        if (event.key === "Enter") finish(true);
+        if (event.key === "Escape") finish(false);
+      }}
+    />
+  );
+}
+
 function resize(event: React.PointerEvent<HTMLElement>, id: string, width: number) {
   event.preventDefault();
   event.stopPropagation();
@@ -68,7 +102,7 @@ export function MarkupsList() {
 }
 
 function List() {
-  const s = useSlice((st) => ({ height: st.settings.listHeight, widths: st.settings.columnWidths, hiddenColumns: st.settings.hiddenColumns, doc: activeDoc(st), selection: st.selection, concealed: st.markupsHidden }));
+  const s = useSlice((st) => ({ height: st.settings.listHeight, widths: st.settings.columnWidths, hiddenColumns: st.settings.hiddenColumns, doc: activeDoc(st), selection: st.selection, concealed: st.markupsHidden, replying: st.replying }));
   const [sort, setSort] = useState<{ id: string; down: boolean }>({ id: "subject", down: false });
   const [filter, setFilter] = useState("");
   const [status, setStatus] = useState<Status | null>(null);
@@ -96,7 +130,7 @@ function List() {
     if (sort.id === "subject" && sort.down) names.reverse();
     return names.map((subject) => ({ subject, items: found.get(subject)! }));
   }, [items, sort]);
-  const rows = useMemo<Row[]>(() => groups.flatMap((group) => [group, ...(folded.has(group.subject) ? [] : group.items)]), [groups, folded]);
+  const rows = useMemo<Row[]>(() => groups.flatMap((group) => [group, ...(folded.has(group.subject) ? [] : group.items.flatMap((item) => answersOf(item, s.replying)))]), [groups, folded, s.replying]);
   const list = useVirtualizer({ count: rows.length, getScrollElement: () => body.current, estimateSize: () => ROW, overscan: 12, scrollPaddingStart: ROW });
   const chosen = new Set(s.selection);
   const focus = s.selection.length === 1 ? s.selection[0] : null;
@@ -104,6 +138,24 @@ function List() {
     const at = focus ? rows.findIndex((r) => "markup" in r && r.markup.id === focus) : -1;
     if (at >= 0) list.scrollToIndex(at, { align: "auto" });
   }, [focus]);
+  useEffect(() => {
+    if (!s.replying) return;
+    const { markup, reply } = s.replying;
+    const owner = doc?.present.markups.find((m) => m.id === markup);
+    if (!owner) return set({ replying: null });
+    if (folded.has(owner.subject)) return fold(owner.subject);
+    const at = rows.findIndex((r) => "of" in r && r.of === markup && (r.answer?.id ?? null) === reply);
+    if (at >= 0) list.scrollToIndex(at, { align: "auto" });
+    else if (filter || status) {
+      setFilter("");
+      setStatus(null);
+    }
+  }, [s.replying, rows]);
+  const menuFor = (event: React.MouseEvent, markup: Markup) => {
+    event.preventDefault();
+    if (!chosen.has(markup.id)) set({ selection: [markup.id] });
+    openContextMenu(event.clientX, event.clientY, { raw: { x: -1e6, y: -1e6 } });
+  };
   const show = (event: React.MouseEvent, markup: Markup) => {
     const adding = event.metaKey || event.ctrlKey;
     goToPage(markup.page, { rect: boundsOfMarkup(markup) });
@@ -199,6 +251,27 @@ function List() {
               {list.getVirtualItems().map((virtual) => {
                 const row = rows[virtual.index]!;
                 const transform = `translateY(${virtual.start}px)`;
+                if ("of" in row) {
+                  const { answer, of } = row;
+                  const writing = s.replying?.markup === of && s.replying.reply === (answer?.id ?? null);
+                  return (
+                    <div
+                      key={`reply-${of}-${answer?.id ?? "new"}`}
+                      className="list-row reply"
+                      style={{ transform, gridTemplateColumns: template }}
+                      onContextMenu={(event) => {
+                        event.preventDefault();
+                        if (answer && !writing) showMenu(event.clientX, event.clientY, [{ label: "Edit", run: () => startReply(of, answer.id) }, { label: "Delete", run: () => setReplies(of, (all) => all.filter((one) => one.id !== answer.id)) }]);
+                      }}
+                    >
+                      {columns.map(({ id }) => {
+                        if (id === "subject") return <span key={id} className="list-subject"><ArrowBendDownRight size={14} />{writing && !columns.some((c) => c.id === "words") ? <ReplyField of={of} answer={answer} /> : "Reply"}</span>;
+                        if (id === "words") return <span key={id} title={answer?.text}>{writing ? <ReplyField of={of} answer={answer} /> : answer?.text}</span>;
+                        return <span key={id}>{answer && id === "author" ? answer.author : answer?.modified && id === "date" ? DATES.format(new Date(answer.modified)) : ""}</span>;
+                      })}
+                    </div>
+                  );
+                }
                 if (!("markup" in row)) {
                   const shut = folded.has(row.subject);
                   return (
@@ -209,7 +282,7 @@ function List() {
                   );
                 }
                 return (
-                  <div key={row.markup.id} className={`list-row${chosen.has(row.markup.id) ? " on" : ""}`} style={{ transform, gridTemplateColumns: template }} onClick={(event) => show(event, row.markup)}>
+                  <div key={row.markup.id} className={`list-row${chosen.has(row.markup.id) ? " on" : ""}`} style={{ transform, gridTemplateColumns: template }} onClick={(event) => show(event, row.markup)} onContextMenu={(event) => menuFor(event, row.markup)}>
                     {columns.map((column) => cell(column.id, row))}
                   </div>
                 );

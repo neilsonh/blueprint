@@ -480,3 +480,42 @@ fn composed_pages_open_as_a_pdf() {
     assert_eq!(session.inspect(id).unwrap().pages[0].width, 792.0);
     assert_eq!(session.page_count(path.to_str().unwrap()).unwrap(), 1);
 }
+
+fn said(markup: &str, text: &str, parent: Option<u32>) -> Value {
+    json!({ "id": text, "page": 1, "markup": markup, "parent": parent, "author": "Someone", "contents": text, "created": "D:20260101000000Z", "modified": "D:20260101000000Z" })
+}
+
+#[test]
+fn replies_follow_their_markup_through_edits_and_leave_with_it() {
+    let (_folder, path) = setup(0, true);
+    let (session, id) = open(&path);
+    let first = rectangle(1, 60.0);
+    let name = first["id"].as_str().unwrap().to_string();
+    session.save(id, None, &edits(json!({ "markups": [first.clone()], "replies": [said(&name, "One", None), said(&name, "Two", None)] }))).unwrap();
+    let read = |path: &Path| {
+        let (session, id) = open(path);
+        let notes = session.inspect(id).unwrap().annotations;
+        (session, id, notes)
+    };
+    let (session, id, notes) = read(&path);
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].replies.iter().map(|r| r.contents.as_str()).collect::<Vec<_>>(), ["One", "Two"]);
+
+    let (parent, gone) = (notes[0].object, notes[0].replies[0].object);
+    let mut moved = rectangle(1, 90.0);
+    moved["source"] = json!(parent);
+    moved["id"] = json!(name);
+    session.save(id, None, &edits(json!({ "markups": [moved], "removed": [parent, gone], "replies": [said(&name, "Three", Some(parent))] }))).unwrap();
+    let (session, id, notes) = read(&path);
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].replies.iter().map(|r| r.contents.as_str()).collect::<Vec<_>>(), ["Two", "Three"]);
+
+    session.save(id, None, &edits(json!({ "replies": [said("unknown", "Four", Some(notes[0].object))] }))).unwrap();
+    let (session, id, notes) = read(&path);
+    assert_eq!(notes[0].replies.len(), 3);
+
+    session.save(id, None, &edits(json!({ "removed": [notes[0].object] }))).unwrap();
+    let file = lopdf::Document::load(&path).unwrap();
+    let page = file.page_iter().next().unwrap();
+    assert_eq!(file.get_dictionary(page).unwrap().get(b"Annots").unwrap().as_array().unwrap().len(), 0);
+}

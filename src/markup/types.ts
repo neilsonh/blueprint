@@ -9,6 +9,10 @@ export type FontName = "Helvetica" | "Times" | "Courier";
 export type LineStyle = "solid" | "dashed" | "dotted" | "dashdot";
 export type Ending = "none" | "arrow" | "open" | "dot";
 export type Align = "left" | "center" | "right";
+export const HATCHES = ["Horizontal", "Vertical", "Grid", "Diagonal Up", "Diagonal Down", "Crosshatch", "Brick", "Dashes", "Dots"] as const;
+export type Hatch = (typeof HATCHES)[number];
+export const CAPTIONS = ["Label", "Length", "Area", "Perimeter", "Depth", "Volume"] as const;
+export type Caption = (typeof CAPTIONS)[number];
 
 export type MarkupStyle = {
   color: string;
@@ -28,6 +32,15 @@ export type MarkupStyle = {
   highlight?: boolean;
   caption?: boolean;
   segments?: boolean;
+  segmentsFlat?: boolean;
+  captions?: Caption[];
+  centroid?: boolean;
+  hatch?: Hatch | null;
+  hatchColor?: string;
+  hatchScale?: number;
+  underline?: boolean;
+  strike?: boolean;
+  script?: "super" | "sub" | null;
 };
 
 export const STATUSES = ["None", "Accepted", "Rejected", "Cancelled", "Completed"] as const;
@@ -35,6 +48,8 @@ export type Status = (typeof STATUSES)[number];
 
 export type Cutout = { round: boolean; points: PagePoint[] };
 export type LinkTarget = { url: string | null; page: number | null };
+
+export type Reply = { id: string; author: string; text: string; created: string; modified: string; source: number | null };
 
 export type Markup = {
   id: string;
@@ -55,6 +70,9 @@ export type Markup = {
   cutouts?: Cutout[];
   picture?: string;
   turns?: number;
+  turned?: number;
+  captionTurned?: number;
+  replies?: Reply[];
   target?: LinkTarget;
   style: MarkupStyle;
   source: number | null;
@@ -103,6 +121,8 @@ export const CLOSED = set("polygon", "area", "perimeter", "volume");
 export const FREEHAND = set("pen", "highlight");
 export const TEXTUAL = set("text", "callout", "cloudplus", "stamp", "dimension");
 export const FILLABLE = set("rectangle", "ellipse", "cloud", "cloudplus", "text", "callout", "polygon", "area", "volume", "stamp");
+export const HATCHED = set("rectangle", "ellipse", "cloud", "polygon", "area", "volume");
+export const SPUN = set("rectangle", "ellipse", "cloud", "text", "stamp", "image");
 export const ENDED = set("line", "arrow", "polyline");
 export const SEGMENTED = set("polylength", "area", "perimeter", "volume");
 export const TURNS = set("polyline", "polygon", "polylength", "area", "perimeter", "volume", "pen", "highlight");

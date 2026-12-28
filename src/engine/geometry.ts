@@ -24,6 +24,15 @@ export function polygonArea(points: PagePoint[]): number {
   return Math.abs(twice) / 2;
 }
 
+export function spin(p: PagePoint, around: PagePoint, degrees: number): PagePoint {
+  const angle = (degrees * Math.PI) / 180;
+  const [cos, sin] = [Math.cos(angle), Math.sin(angle)];
+  const [x, y] = [p.x - around.x, p.y - around.y];
+  return { x: around.x + x * cos - y * sin, y: around.y + x * sin + y * cos };
+}
+
+export const middleOf = (box: Rect): PagePoint => ({ x: box.x + box.width / 2, y: box.y + box.height / 2 });
+
 export function polygonPerimeter(points: PagePoint[]): number {
   return points.length < 2 ? 0 : polylineLength(points) + distance(points[points.length - 1]!, points[0]!);
 }

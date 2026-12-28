@@ -2,7 +2,7 @@ import { CaretRight, Check } from "@phosphor-icons/react";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { create } from "zustand";
 import { canPaste, copy, cut, duplicate, paste } from "../state/clipboard";
-import { changePages, copyPages, cutPages, insertPages, putMarkups, removeMarkups, setLabels } from "../state/documents";
+import { changePages, copyPages, cutPages, insertPages, putMarkups, removeMarkups, setLabels, startReply } from "../state/documents";
 import { activeDoc, get, selected, set, setSettings, type PageDialog } from "../state/store";
 import { editText, follow, type Input } from "../state/tools";
 import { copySnapshot, emailPages, exportPages, repairPdf, startReplace } from "../state/pageTools";
@@ -87,7 +87,7 @@ export function setAsDefault() {
   if (one) setSettings({ styles: { ...get().settings.styles, [one.kind]: one.style } });
 }
 
-export function openContextMenu(x: number, y: number, input: Input) {
+export function openContextMenu(x: number, y: number, input: Pick<Input, "raw">) {
   const chosen = selected(get());
   if (!chosen.length) {
     return showMenu(x, y, [
@@ -125,6 +125,7 @@ export function openContextMenu(x: number, y: number, input: Input) {
     { label: "Duplicate", run: duplicate },
     { label: "Delete", run: () => removeMarkups(get().selection), disabled: locked },
     "-",
+    ...(one && one.kind !== "link" ? [{ label: "Reply", run: () => startReply(one.id) }, "-" as const] : []),
     { label: "Add to Tool Chest", run: addToChest, disabled: chosen.every((m) => !KEEPS.has(m.kind)) },
     { label: "Set as Default", run: setAsDefault, disabled: !one },
     "-",

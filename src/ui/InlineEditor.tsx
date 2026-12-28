@@ -74,6 +74,9 @@ function Editor({ markup }: { markup: Markup }) {
         fontWeight: style.bold ? 700 : 400,
         fontStyle: style.italic ? "italic" : "normal",
         textAlign: style.align,
+        textDecoration: [style.underline && "underline", style.strike && "line-through"].filter(Boolean).join(" ") || undefined,
+        transform: markup.turned ? `rotate(${markup.turned}deg)` : undefined,
+        transformOrigin: `${box.width / 2}px ${box.height / 2}px`,
         color: style.textColor,
       }}
     />

@@ -1,9 +1,9 @@
 import type { PagePoint, Rect } from "../engine/geometry";
-import { inRect, rectOf } from "../engine/geometry";
-import { handlesOf } from "../markup/edit";
+import { inRect, middleOf, rectOf, spin } from "../engine/geometry";
+import { handlesOf, turnsFreely } from "../markup/edit";
 import { graphicsOf } from "../markup/graphics";
 import { paintMarkup } from "../markup/paint";
-import { createMarkup, type Markup } from "../markup/types";
+import { createMarkup, SPUN, type Markup } from "../markup/types";
 import { activeDoc, get, scaleOf, styleFor, type Doc } from "../state/store";
 import { draftPoints, linkAt, pictureBox, stampBox, STAMPS, type Input } from "../state/tools";
 
@@ -103,13 +103,32 @@ export function drawScene(ctx: CanvasRenderingContext2D, { doc, page, pane, zoom
     const a = toScreen(bounds);
     ctx.strokeStyle = OUTLINE;
     ctx.setLineDash([3, 2]);
-    ctx.strokeRect(Math.round(a.x - PAD) + 0.5, Math.round(a.y - PAD) + 0.5, Math.round(bounds.width * zoom + PAD * 2), Math.round(bounds.height * zoom + PAD * 2));
+    if (markup.turned && SPUN.has(markup.kind)) {
+      const box = rectOf(toScreen(markup.points[0]!), toScreen(markup.points[1]!));
+      const corners = [[-PAD, -PAD], [box.width + PAD, -PAD], [box.width + PAD, box.height + PAD], [-PAD, box.height + PAD]] as const;
+      ctx.beginPath();
+      for (const [x, y] of corners) {
+        const corner = spin({ x: box.x + x, y: box.y + y }, middleOf(box), markup.turned);
+        ctx.lineTo(corner.x, corner.y);
+      }
+      ctx.closePath();
+      ctx.stroke();
+    } else ctx.strokeRect(Math.round(a.x - PAD) + 0.5, Math.round(a.y - PAD) + 0.5, Math.round(bounds.width * zoom + PAD * 2), Math.round(bounds.height * zoom + PAD * 2));
     ctx.setLineDash([]);
     if (!only || s.editing || (s.tool.kind !== "pan" && s.tool.kind !== "select")) continue;
     for (const handle of handlesOf(markup)) {
       const spot = toScreen(handle.at);
       const at = { x: spot.x + (handle.out?.x ?? 0), y: spot.y + (handle.out?.y ?? 0) };
-      const turns = handle.id === "turn:";
+      const turns = turnsFreely(handle.id);
+      if (turns) {
+        ctx.strokeStyle = OUTLINE;
+        ctx.setLineDash([3, 2]);
+        ctx.beginPath();
+        ctx.moveTo(spot.x, spot.y);
+        ctx.lineTo(at.x, at.y);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
       const round = turns || handle.id === "offset" || /^[pc]:/.test(handle.id);
       ctx.fillStyle = round && !turns ? VERTEX : GRIP;
       ctx.strokeStyle = INK;

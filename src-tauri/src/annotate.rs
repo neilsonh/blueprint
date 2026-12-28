@@ -1,7 +1,7 @@
-use crate::model::{Edits, MarkupOut, Matrix, Measure, Op, Point, Rect, Target};
+use crate::model::{Edits, MarkupOut, Matrix, Measure, Op, Point, Rect, ReplyOut, Target};
 use crate::pages::{apply, geometry, map_rect, name_pages};
 use crate::{outline, picture};
-use crate::read::annotation_refs;
+use crate::read::{annotation_refs, answers};
 use lopdf::{Dictionary, Document, IncrementalDocument, Object, ObjectId, Stream, dictionary, text_string};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
@@ -9,6 +9,7 @@ use std::fmt::Write as _;
 const PRINT: i64 = 4;
 const LOCKED: i64 = 128;
 const RECT_PAD: f64 = 1.0;
+const STEADY: i64 = PRINT | 8 | 16;
 
 fn real(value: f64) -> Object {
     Object::Real(value)
@@ -73,11 +74,29 @@ impl Appearance {
         let _ = writeln!(self.content, "{r:.4} {g:.4} {b:.4} {operator}");
     }
 
+    fn trace(&mut self, d: &[(String, Vec<f64>)]) {
+        for (command, values) in d {
+            for value in values {
+                let _ = write!(self.content, "{value:.3} ");
+            }
+            self.content.push_str(match command.as_str() {
+                "M" => "m\n",
+                "L" => "l\n",
+                "C" => "c\n",
+                _ => "h\n",
+            });
+        }
+    }
+
     pub fn draw(&mut self, op: &Op) {
         self.content.push_str("q\n");
         match op {
-            Op::Path { d, stroke, fill, width, dash, stroke_alpha, fill_alpha, multiply } => {
+            Op::Path { d, stroke, fill, width, dash, stroke_alpha, fill_alpha, multiply, clip } => {
                 self.state(*stroke_alpha, *fill_alpha, *multiply);
+                if !clip.is_empty() {
+                    self.trace(clip);
+                    self.content.push_str("W* n\n");
+                }
                 let stroke = stroke.as_ref().filter(|_| *width > 0.0);
                 if let Some(color) = stroke {
                     self.color(color, "RG");
@@ -87,17 +106,7 @@ impl Appearance {
                 if let Some(color) = fill {
                     self.color(color, "rg");
                 }
-                for (command, values) in d {
-                    for value in values {
-                        let _ = write!(self.content, "{value:.3} ");
-                    }
-                    self.content.push_str(match command.as_str() {
-                        "M" => "m\n",
-                        "L" => "l\n",
-                        "C" => "c\n",
-                        _ => "h\n",
-                    });
-                }
+                self.trace(d);
                 self.content.push_str(match (stroke.is_some(), fill.is_some()) {
                     (true, true) => "B*\n",
                     (true, false) => "S\n",
@@ -105,8 +114,13 @@ impl Appearance {
                     _ => "n\n",
                 });
             }
-            Op::Image { x, y, width, height, turns, named, alpha } => {
+            Op::Image { x, y, width, height, turns, angle, named, alpha } => {
                 self.state(*alpha, *alpha, false);
+                if *angle != 0.0 {
+                    let (sin, cos) = angle.sin_cos();
+                    let (cx, cy) = (x + width / 2.0, y + height / 2.0);
+                    let _ = writeln!(self.content, "{cos:.6} {sin:.6} {:.6} {cos:.6} {:.4} {:.4} cm", -sin, cx - cos * cx + sin * cy, cy - sin * cx - cos * cy);
+                }
                 let (right, bottom) = (x + width, y + height);
                 let m = match turns.rem_euclid(4) {
                     1 => [0.0, *height, *width, 0.0, *x, *y],
@@ -289,7 +303,40 @@ fn build(markup: &MarkupOut, page: ObjectId, m: &Matrix, appearance: ObjectId, b
     dict
 }
 
+fn reply(markup: &ReplyOut, page: ObjectId, parent: ObjectId, rect: Object, blank: ObjectId) -> Dictionary {
+    dictionary! {
+        "Type" => "Annot",
+        "Subtype" => "Text",
+        "P" => page,
+        "Rect" => rect,
+        "IRT" => parent,
+        "RT" => "R",
+        "NM" => text_string(&markup.id),
+        "T" => text_string(&markup.author),
+        "Contents" => text_string(&markup.contents),
+        "CreationDate" => text_string(&markup.created),
+        "M" => text_string(&markup.modified),
+        "F" => STEADY,
+        "AP" => dictionary! { "N" => blank },
+    }
+}
+
+fn standing(doc: &Document, from: ObjectId, removed: &HashSet<u32>, replaced: &HashMap<u32, ObjectId>) -> Option<ObjectId> {
+    let mut at = from;
+    for _ in 0..32 {
+        if let Some(new) = replaced.get(&at.0) {
+            return Some(*new);
+        }
+        if !removed.contains(&at.0) {
+            return Some(at);
+        }
+        at = answers(doc, doc.get_dictionary(at).ok()?)?;
+    }
+    None
+}
+
 struct PageEdits<'a> {
+    replies: Vec<&'a ReplyOut>,
     added: Vec<&'a MarkupOut>,
     scale: Option<&'a Option<serde_json::Value>>,
     pages: &'a [ObjectId],
@@ -310,10 +357,12 @@ fn edit_page(prev: &Document, next: &mut Document, page: ObjectId, edits: &PageE
             .is_some_and(|id| removed.contains(&id.0))
     };
     let mut refs: Vec<Object> = before.iter().filter(|entry| !dropped(entry)).cloned().collect();
-    if refs.len() == before.len() && edits.added.is_empty() && edits.scale.is_none() {
+    if refs.len() == before.len() && edits.added.is_empty() && edits.replies.is_empty() && edits.scale.is_none() {
         return Ok(());
     }
     let (_, _, matrix) = geometry(prev, page);
+    let mut replaced: HashMap<u32, ObjectId> = HashMap::new();
+    let mut made: HashMap<&str, ObjectId> = HashMap::new();
     for markup in &edits.added {
         let drawn = markup.bounds.ok_or("A markup has no bounds")?;
         let bounds = Rect {
@@ -335,6 +384,32 @@ fn edit_page(prev: &Document, next: &mut Document, page: ObjectId, edits: &PageE
         if markup.subtype == "Link" {
             link(&mut note, markup.target.as_ref().unwrap_or(&Target::default()), edits.pages, markup.width);
         }
+        let id = next.add_object(note);
+        replaced.extend(markup.source.map(|source| (source, id)));
+        made.insert(&markup.id, id);
+        refs.push(id.into());
+    }
+    refs.retain(|entry| {
+        let Object::Reference(id) = entry else { return true };
+        let Ok(note) = prev.get_dictionary(*id) else { return true };
+        let Some(parent) = answers(prev, note).filter(|_| !next.objects.contains_key(id)) else { return true };
+        match standing(prev, parent, removed, &replaced) {
+            Some(now) if now == parent => true,
+            Some(now) => {
+                let mut note = note.clone();
+                note.set("IRT", now);
+                next.objects.insert(*id, note.into());
+                true
+            }
+            None => false,
+        }
+    });
+    for answer in &edits.replies {
+        let known = before.iter().filter_map(|entry| entry.as_reference().ok()).find(|id| Some(id.0) == answer.parent);
+        let Some(parent) = made.get(answer.markup.as_str()).copied().or(known) else { continue };
+        let rect = next.get_dictionary(parent).or_else(|_| prev.get_dictionary(parent)).and_then(|note| note.get(b"Rect")).map_err(|e| e.to_string())?.clone();
+        let blank = next.add_object(Appearance::default().stream(&Rect { x: 0.0, y: 0.0, width: 1.0, height: 1.0 }, &[1.0, 0.0, 0.0, 1.0, 0.0, 0.0], None));
+        let note = reply(answer, page, parent, rect, blank);
         refs.push(next.add_object(note).into());
     }
     dict.set("Annots", Object::Array(refs));
@@ -370,11 +445,16 @@ pub fn apply_edits(bytes: &[u8], doc: &Document, edits: &Edits) -> Result<Vec<u8
     for markup in &edits.markups {
         by_page.entry(markup.page).or_default().push(markup);
     }
+    let mut answers_by_page: HashMap<u32, Vec<&ReplyOut>> = HashMap::new();
+    for answer in &edits.replies {
+        answers_by_page.entry(answer.page).or_default().push(answer);
+    }
     let pages: Vec<ObjectId> = doc.page_iter().collect();
     for (index, page) in pages.iter().copied().enumerate() {
         let number = index as u32 + 1;
         let page_edits = PageEdits {
             added: by_page.remove(&number).unwrap_or_default(),
+            replies: answers_by_page.remove(&number).unwrap_or_default(),
             scale: edits.scales.get(&number),
             pages: &pages,
         };

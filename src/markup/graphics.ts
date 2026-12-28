@@ -1,13 +1,15 @@
-import { boundsOf, distance, rectOf, type PagePoint, type Rect } from "../engine/geometry";
+import { boundsOf, distance, middleOf, rectOf, spin, type PagePoint, type Rect } from "../engine/geometry";
 import type { SheetScale } from "../engine/scale";
 import { formatLength } from "../engine/units";
-import { circleOf, circleThrough, inFeet, labelPoint, measureText } from "./measure";
-import { CLOSED, MEASURES, SEGMENTED, type Cutout, type Ending, type FontName, type LineStyle, type Markup, type MarkupStyle } from "./types";
+import { areaCenter } from "./cutouts";
+import { hatchLines } from "./hatches";
+import { captionLines, captionsOf, circleOf, circleThrough, inFeet, labelPoint, measureText } from "./measure";
+import { CLOSED, CUTTABLE, HATCHED, MEASURES, SEGMENTED, SPUN, type Cutout, type Ending, type FontName, type LineStyle, type Markup, type MarkupStyle } from "./types";
 
 export type Segment = ["M" | "L" | "C" | "Z", number[]];
-export type PathOp = { op: "path"; d: Segment[]; stroke?: string; fill?: string; width: number; dash: number[]; strokeAlpha: number; fillAlpha: number; multiply: boolean };
+export type PathOp = { op: "path"; d: Segment[]; stroke?: string; fill?: string; width: number; dash: number[]; strokeAlpha: number; fillAlpha: number; multiply: boolean; clip?: Segment[] };
 export type TextOp = { op: "text"; x: number; y: number; angle: number; size: number; font: string; color: string; text: string; alpha: number };
-export type ImageOp = { op: "image"; picture: string; x: number; y: number; width: number; height: number; turns: number; alpha: number };
+export type ImageOp = { op: "image"; picture: string; x: number; y: number; width: number; height: number; turns: number; angle?: number; alpha: number };
 export type Op = PathOp | TextOp | ImageOp;
 
 const KAPPA = 0.5522847498;
@@ -16,6 +18,7 @@ const LINE_HEIGHT = 1.2;
 const ASCENT = 0.93;
 export const TEXT_MARGIN = 3;
 const TICK = 5;
+const SMALL = 0.65;
 
 const FACES: Record<FontName, [string, string, string, string]> = {
   Helvetica: ["Helvetica", "Helvetica-Bold", "Helvetica-Oblique", "Helvetica-BoldOblique"],
@@ -35,6 +38,9 @@ export function cssFont(face: string, size: number): string {
 }
 
 export const faceOf = (style: Pick<MarkupStyle, "font" | "bold" | "italic">) => FACES[style.font][(style.bold ? 1 : 0) + (style.italic ? 2 : 0)]!;
+
+const letterSize = (style: MarkupStyle) => style.fontSize * (style.script ? SMALL : 1);
+const letterRise = (style: MarkupStyle) => (style.script === "super" ? style.fontSize * 0.33 : style.script === "sub" ? -style.fontSize * 0.15 : 0);
 
 let measuring: CanvasRenderingContext2D | null = null;
 
@@ -69,7 +75,7 @@ export function wrapText(text: string, face: string, size: number, room: number)
 }
 
 export function textHeight(text: string, style: MarkupStyle, width: number): number {
-  return wrapText(text || " ", faceOf(style), style.fontSize, width - TEXT_MARGIN * 2).length * style.fontSize * LINE_HEIGHT + TEXT_MARGIN * 2;
+  return wrapText(text || " ", faceOf(style), letterSize(style), width - TEXT_MARGIN * 2).length * style.fontSize * LINE_HEIGHT + TEXT_MARGIN * 2;
 }
 
 function dashes(style: LineStyle, width: number): number[] {
@@ -187,10 +193,44 @@ export function dimensionLine(points: PagePoint[]) {
   return { a, b, from: shift(a), to: shift(b), normal, offset };
 }
 
+const centroidSize = (style: MarkupStyle) => style.fontSize * 0.4;
+
+export function captionSpot(markup: Markup): { at: PagePoint; height: number } {
+  const { style } = markup;
+  const named = captionsOf(markup);
+  const count = Math.max(1, named.filter((name) => name !== "Label").length + (named.includes("Label") && markup.label ? 1 : 0));
+  const height = count * style.fontSize * LINE_HEIGHT;
+  if (!style.centroid || !CUTTABLE.has(markup.kind)) return { at: labelPoint(markup), height };
+  const center = areaCenter(markup);
+  return { at: { x: center.x, y: center.y + centroidSize(style) * 1.6 + height / 2 }, height };
+}
+
+function spinOp(op: Op, around: PagePoint, degrees: number): Op {
+  const turn = (d: Segment[]) => d.map(([command, values]): Segment => {
+    const out: number[] = [];
+    for (let i = 0; i + 1 < values.length; i += 2) {
+      const p = spin({ x: values[i]!, y: values[i + 1]! }, around, degrees);
+      out.push(p.x, p.y);
+    }
+    return [command, out];
+  });
+  if (op.op === "path") return { ...op, d: turn(op.d), ...(op.clip ? { clip: turn(op.clip) } : {}) };
+  if (op.op === "image") return { ...op, angle: (degrees * Math.PI) / 180 };
+  return { ...op, ...spin(op, around, degrees), angle: op.angle + (degrees * Math.PI) / 180 };
+}
+
 function build(markup: Markup, scale: SheetScale | null): Op[] {
+  const ops = straight(markup, scale);
+  if (!markup.turned || !SPUN.has(markup.kind)) return ops;
+  const middle = middleOf(rectOf(markup.points[0]!, markup.points[1]!));
+  return ops.map((op) => spinOp(op, middle, markup.turned!));
+}
+
+function straight(markup: Markup, scale: SheetScale | null): Op[] {
   const { kind, points, style } = markup;
   const ops: Op[] = [];
   const face = faceOf(style);
+  const [letters, rise] = [letterSize(style), letterRise(style)];
   const path = (d: Segment[], extra: Partial<PathOp> = {}) =>
     ops.push({
       op: "path",
@@ -205,25 +245,54 @@ function build(markup: Markup, scale: SheetScale | null): Op[] {
     });
   const solid = (d: Segment[]) => path(d, { stroke: undefined, fill: style.color, fillAlpha: style.opacity, dash: [] });
   const fill = style.fill ?? undefined;
-  const put = (text: string, x: number, y: number, extra: Partial<TextOp> = {}) =>
-    ops.push({ op: "text", x, y, angle: 0, size: style.fontSize, font: face, color: style.textColor, text, alpha: MEASURES.has(kind) ? 1 : style.opacity, ...extra });
+  const filled = (d: Segment[], box: Rect) => {
+    if (!style.hatch || !HATCHED.has(kind)) return path(d, { fill });
+    if (fill) path(d, { fill, stroke: undefined });
+    for (const lines of hatchLines(style.hatch, box, style.hatchScale ?? 1)) path(lines.d, { clip: d, stroke: style.hatchColor ?? style.color, width: lines.width, dash: lines.dash, strokeAlpha: style.fillOpacity });
+    path(d);
+  };
+  const put = (text: string, x: number, y: number, extra: Partial<TextOp> = {}) => {
+    const plain: TextOp = { op: "text", x, y, angle: 0, size: letters, font: face, color: style.textColor, text, alpha: MEASURES.has(kind) ? 1 : style.opacity, ...extra };
+    if (extra.size) return void ops.push(plain);
+    const [cos, sin] = [Math.cos(plain.angle), Math.sin(plain.angle)];
+    const written = { ...plain, x: x + sin * rise, y: y - cos * rise };
+    ops.push(written);
+    const width = textWidth(text, face, letters);
+    const under = (up: number) =>
+      path(line([0, width].map((along) => ({ x: written.x + cos * along + sin * up, y: written.y + sin * along - cos * up }))), { stroke: plain.color, width: letters * 0.06, dash: [], strokeAlpha: plain.alpha, multiply: false });
+    if (style.underline) under(-letters * 0.13);
+    if (style.strike) under(letters * 0.28);
+  };
   const centered = (text: string, at: PagePoint, angle = 0, color = style.textColor) => {
-    const width = textWidth(text, face, style.fontSize);
+    const width = textWidth(text, face, letters);
     const drop = style.fontSize * 0.35;
     put(text, at.x - (Math.cos(angle) * width) / 2 - Math.sin(angle) * drop, at.y - (Math.sin(angle) * width) / 2 + Math.cos(angle) * drop, { angle, color });
   };
   const paragraph = (box: Rect, middle = false) => {
     if (!markup.text) return;
-    const lines = wrapText(markup.text, face, style.fontSize, box.width - TEXT_MARGIN * 2);
+    const lines = wrapText(markup.text, face, letters, box.width - TEXT_MARGIN * 2);
     const top = middle ? box.y + (box.height - lines.length * style.fontSize * LINE_HEIGHT) / 2 : box.y + TEXT_MARGIN;
     lines.forEach((text, i) => {
       if (!text) return;
-      const spare = box.width - TEXT_MARGIN * 2 - textWidth(text, face, style.fontSize);
+      const spare = box.width - TEXT_MARGIN * 2 - textWidth(text, face, letters);
       const x = box.x + TEXT_MARGIN + (style.align === "left" ? 0 : style.align === "center" ? spare / 2 : spare);
       put(text, x, top + style.fontSize * ASCENT + i * style.fontSize * LINE_HEIGHT);
     });
   };
-  const label = () => style.caption !== false && centered(measureText(markup, scale), labelPoint(markup));
+  const label = () => {
+    if (style.centroid && CUTTABLE.has(kind)) {
+      const [center, size] = [areaCenter(markup), centroidSize(style)];
+      path([...circlePath(center, size * 0.6), ...line([{ x: center.x - size, y: center.y }, { x: center.x + size, y: center.y }]), ...line([{ x: center.x, y: center.y - size }, { x: center.x, y: center.y + size }])], { width: Math.max(0.5, Math.min(1, style.lineWidth)), dash: [], stroke: style.color });
+    }
+    if (style.caption === false) return;
+    const lines = captionLines(markup, scale);
+    const { at } = captionSpot(markup);
+    const angle = ((markup.captionTurned ?? 0) * Math.PI) / 180;
+    lines.forEach((text, i) => {
+      const down = (i - (lines.length - 1) / 2) * style.fontSize * LINE_HEIGHT;
+      centered(text, { x: at.x - Math.sin(angle) * down, y: at.y + Math.cos(angle) * down }, angle);
+    });
+  };
   const ending = (shape: Ending | undefined, from: PagePoint, at: PagePoint) => {
     if (shape === "arrow") solid(arrowHead(from, at, style.lineWidth));
     if (shape === "open") path(arrowHead(from, at, style.lineWidth).slice(0, 3).map(([, spot], i, wings): Segment => [i ? "L" : "M", i === 1 ? wings[0]![1] : i ? spot : wings[1]![1]]), { dash: [] });
@@ -241,8 +310,9 @@ function build(markup: Markup, scale: SheetScale | null): Op[] {
       const [from, to] = [loop[i - 1]!, loop[i]!];
       const raw = Math.atan2(to.y - from.y, to.x - from.x);
       const angle = raw > Math.PI / 2 + 1e-6 || raw <= -Math.PI / 2 + 1e-6 ? raw + Math.PI : raw;
-      const lift = style.fontSize * 0.8;
-      centered(formatLength(distance(real[i - 1]!, real[i]!), scale.precision), { x: (from.x + to.x) / 2 + Math.sin(angle) * lift, y: (from.y + to.y) / 2 - Math.cos(angle) * lift }, angle);
+      const text = formatLength(distance(real[i - 1]!, real[i]!), scale.precision);
+      const lift = style.fontSize * 0.8 * (style.segmentsFlat ? Math.abs(Math.cos(angle)) : 1) + (style.segmentsFlat ? Math.abs(Math.sin(angle)) * (textWidth(text, face, letters) / 2 + style.fontSize * 0.3) : 0);
+      centered(text, { x: (from.x + to.x) / 2 + Math.sin(angle) * lift, y: (from.y + to.y) / 2 - Math.cos(angle) * lift }, style.segmentsFlat ? 0 : angle);
     }
   };
   const [a, b, c, d] = points as [PagePoint, PagePoint, PagePoint, PagePoint];
@@ -256,13 +326,16 @@ function build(markup: Markup, scale: SheetScale | null): Op[] {
     }
     case "link":
     case "rectangle":
-      path(boxPath(rectOf(a, b)), { fill });
+      filled(boxPath(rectOf(a, b)), rectOf(a, b));
       break;
     case "ellipse":
-      path(ovalPath(rectOf(a, b)), { fill });
+      filled(ovalPath(rectOf(a, b)), rectOf(a, b));
       break;
     case "cloud":
-      path(cloudPath(rectOf(a, b)), { fill });
+      {
+        const d = cloudPath(rectOf(a, b));
+        filled(d, boundsOfOps([{ op: "path", d, width: 0, dash: [], strokeAlpha: 1, fillAlpha: 1, multiply: false }]));
+      }
       break;
     case "text":
       path(boxPath(rectOf(a, b)), { fill });
@@ -326,7 +399,7 @@ function build(markup: Markup, scale: SheetScale | null): Op[] {
       for (const [foot, end] of [[dim.a, dim.from], [dim.b, dim.to]] as const) {
         path(line([foot, { x: end.x + dim.normal.x * side * TICK, y: end.y + dim.normal.y * side * TICK }]), { width: thin, dash: [] });
       }
-      const width = text ? textWidth(text, face, style.fontSize) + style.fontSize * 0.6 : 0;
+      const width = text ? textWidth(text, face, letters) + style.fontSize * 0.6 : 0;
       const inline = width + 24 < span;
       const gap = inline ? width / 2 : 0;
       const unit = { x: (dim.to.x - dim.from.x) / (span || 1), y: (dim.to.y - dim.from.y) / (span || 1) };
@@ -372,10 +445,13 @@ function build(markup: Markup, scale: SheetScale | null): Op[] {
       });
       break;
     }
-    default:
-      path([...line(points, CLOSED.has(kind)), ...(markup.cutouts ?? []).flatMap(cutoutPath)], CLOSED.has(kind) && kind !== "perimeter" ? { fill } : {});
+    default: {
+      const d = [...line(points, CLOSED.has(kind)), ...(markup.cutouts ?? []).flatMap(cutoutPath)];
+      if (CLOSED.has(kind) && kind !== "perimeter") filled(d, boundsOf(points));
+      else path(d);
       if (MEASURES.has(kind) && points.length > 1) label();
       if (SEGMENTED.has(kind)) segments();
+    }
   }
   return ops;
 }
@@ -386,12 +462,14 @@ const cache = new WeakMap<Markup, Cached>();
 function boundsOfOps(ops: Op[]): Rect {
   const points: PagePoint[] = [];
   for (const op of ops) {
+    if (op.op === "path" && op.clip) continue;
     if (op.op === "path") {
       const pad = op.stroke ? op.width / 2 : 0;
       for (const [, values] of op.d)
         for (let i = 0; i + 1 < values.length; i += 2) points.push({ x: values[i]! - pad, y: values[i + 1]! - pad }, { x: values[i]! + pad, y: values[i + 1]! + pad });
     } else if (op.op === "image") {
-      points.push({ x: op.x, y: op.y }, { x: op.x + op.width, y: op.y + op.height });
+      const degrees = ((op.angle ?? 0) * 180) / Math.PI;
+      for (const [x, y] of [[0, 0], [op.width, 0], [op.width, op.height], [0, op.height]] as const) points.push(spin({ x: op.x + x, y: op.y + y }, middleOf(op), degrees));
     } else {
       const width = textWidth(op.text, op.font, op.size);
       const [cos, sin] = [Math.cos(op.angle), Math.sin(op.angle)];

@@ -1,25 +1,25 @@
 import type { Camera } from "../engine/camera";
-import { boundsOf, distance, grow, inRect, pointInPolygon, type PagePoint, type Rect } from "../engine/geometry";
+import { boundsOf, distance, grow, inRect, middleOf, pointInPolygon, rectOf, spin, type PagePoint, type Rect } from "../engine/geometry";
 import type { SheetScale } from "../engine/scale";
-import { cssFont, graphicsOf, type PathOp } from "./graphics";
+import { cssFont, graphicsOf, type Segment } from "./graphics";
 import { cutoutAt } from "./cutouts";
 import { circleOf } from "./measure";
 import { pictureOf } from "./pictures";
 import { CLOSED, MEASURES, WHOLE, type Markup } from "./types";
 
-const paths = new WeakMap<PathOp, Path2D>();
+const paths = new WeakMap<Segment[], Path2D>();
 
-function pathOf(op: PathOp): Path2D {
-  let path = paths.get(op);
+function pathOf(d: Segment[]): Path2D {
+  let path = paths.get(d);
   if (path) return path;
   path = new Path2D();
-  for (const [command, v] of op.d) {
+  for (const [command, v] of d) {
     if (command === "M") path.moveTo(v[0]!, v[1]!);
     else if (command === "L") path.lineTo(v[0]!, v[1]!);
     else if (command === "C") path.bezierCurveTo(v[0]!, v[1]!, v[2]!, v[3]!, v[4]!, v[5]!);
     else path.closePath();
   }
-  paths.set(op, path);
+  paths.set(d, path);
   return path;
 }
 
@@ -33,7 +33,8 @@ export function paintMarkup(ctx: CanvasRenderingContext2D, markup: Markup, scale
   for (const op of ops) {
     ctx.save();
     if (op.op === "path") {
-      const path = pathOf(op);
+      const path = pathOf(op.d);
+      if (op.clip) ctx.clip(pathOf(op.clip), "evenodd");
       if (op.multiply) ctx.globalCompositeOperation = "multiply";
       if (op.fill) {
         ctx.globalAlpha = op.fillAlpha;
@@ -41,9 +42,10 @@ export function paintMarkup(ctx: CanvasRenderingContext2D, markup: Markup, scale
         ctx.fill(path, "evenodd");
       }
       if (op.stroke) {
-        ctx.globalAlpha = op.strokeAlpha;
+        const thinnest = 0.75 / zoom;
+        ctx.globalAlpha = op.strokeAlpha * (op.clip ? Math.min(1, op.width / thinnest) : 1);
         ctx.strokeStyle = op.stroke;
-        ctx.lineWidth = Math.max(op.width, 0.75 / zoom);
+        ctx.lineWidth = Math.max(op.width, thinnest);
         ctx.lineCap = "round";
         ctx.lineJoin = "round";
         ctx.setLineDash(op.dash);
@@ -53,7 +55,7 @@ export function paintMarkup(ctx: CanvasRenderingContext2D, markup: Markup, scale
       const picture = pictureOf(op.picture);
       const [width, height] = op.turns % 2 ? [op.height, op.width] : [op.width, op.height];
       ctx.translate(op.x + op.width / 2, op.y + op.height / 2);
-      ctx.rotate((op.turns * Math.PI) / 2);
+      ctx.rotate((op.angle ?? 0) + (op.turns * Math.PI) / 2);
       ctx.globalAlpha = op.alpha;
       ctx.imageSmoothingQuality = "high";
       ctx.fillStyle = "#d9d9d9";
@@ -76,7 +78,11 @@ let probe: CanvasRenderingContext2D | null = null;
 export function hits(markup: Markup, point: PagePoint, scale: SheetScale | null, reach: number): boolean {
   const { ops, bounds } = graphicsOf(markup, scale);
   if (!inRect(grow(bounds, reach), point)) return false;
-  if (WHOLE.has(markup.kind) || cutoutAt(markup, point) >= 0) return true;
+  if (WHOLE.has(markup.kind)) {
+    const box = rectOf(markup.points[0]!, markup.points[1]!);
+    return !markup.turned || inRect(grow(box, reach), spin(point, middleOf(box), -markup.turned));
+  }
+  if (cutoutAt(markup, point) >= 0) return true;
   probe ??= document.createElement("canvas").getContext("2d");
   if (!probe) return false;
   for (const op of ops) {
@@ -85,7 +91,11 @@ export function hits(markup: Markup, point: PagePoint, scale: SheetScale | null,
       if (Math.hypot(point.x - op.x, point.y - op.y) < op.size) return true;
       continue;
     }
-    const path = pathOf(op);
+    if (op.clip) {
+      if (probe.isPointInPath(pathOf(op.clip), point.x, point.y, "evenodd")) return true;
+      continue;
+    }
+    const path = pathOf(op.d);
     if (op.fill && probe.isPointInPath(path, point.x, point.y, "evenodd")) return true;
     probe.lineWidth = op.width + reach * 2;
     if (probe.isPointInStroke(path, point.x, point.y)) return true;

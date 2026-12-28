@@ -1,10 +1,11 @@
 import { expect, test } from "vitest";
-import { boundsOf } from "../engine/geometry";
-import { handlesOf, moveHandle, placeBounds } from "./edit";
+import { boundsOf, middleOf, spin } from "../engine/geometry";
+import { areaCenter } from "./cutouts";
+import { handlesOf, moveHandle, placeBounds, turnBy } from "./edit";
 import { graphicsOf } from "./graphics";
 import { measureText, quantityOf, readingsOf } from "./measure";
 import { innermost } from "./paint";
-import { createMarkup, defaultStyle } from "./types";
+import { createMarkup, defaultStyle, HATCHES, type Caption } from "./types";
 
 const FOOT = { feetPerPoint: 1, label: "" };
 
@@ -51,4 +52,46 @@ test("opacity fades the line and fill opacity fades the fill, and neither fades 
   const area = createMarkup("area", 1, [{ x: 0, y: 0 }, { x: 10, y: 0 }, { x: 10, y: 10 }], style, "");
   const { ops } = graphicsOf(area, { feetPerPoint: 1, label: "" });
   expect(ops).toEqual([expect.objectContaining({ op: "path", strokeAlpha: 0.5, fillAlpha: 0.3 }), expect.objectContaining({ op: "text", alpha: 1 })]);
+});
+
+test("a rotated box keeps its far corner when resized", () => {
+  const box = { ...createMarkup("rectangle", 1, [{ x: 0, y: 0 }, { x: 40, y: 20 }], defaultStyle("rectangle"), ""), turned: 30 };
+  const far = (markup: typeof box) => spin(markup.points[0]!, middleOf(boundsOf(markup.points)), markup.turned);
+  const grown = moveHandle(box, "0:se", { x: 60, y: 60 }, false) as typeof box;
+  expect(boundsOf(grown.points).width).toBeGreaterThan(40);
+  expect(far(grown).x).toBeCloseTo(far(box).x);
+  expect(far(grown).y).toBeCloseTo(far(box).y);
+  expect(moveHandle(box, "turn:", { x: 200, y: 10 }, false).turned).toBeCloseTo(90);
+});
+
+test("typing a rotation and undoing it brings an area back", () => {
+  const back = turnBy(turnBy(area, 90), -90);
+  expect(back.turned).toBe(0);
+  back.points.forEach((p, i) => {
+    expect(p.x).toBeCloseTo(area.points[i]!.x);
+    expect(p.y).toBeCloseTo(area.points[i]!.y);
+  });
+});
+
+test("the caption turns on its own and lists what is picked", () => {
+  const turned = moveHandle(area, "caption:", { x: 200, y: 10 }, false);
+  expect(turned.points).toEqual(area.points);
+  const picked = { ...turned, label: "Slab", style: { ...area.style, captions: ["Label", "Perimeter", "Area"] as Caption[] } };
+  const words = graphicsOf(picked, FOOT).ops.flatMap((op) => (op.op === "text" ? [[op.text, op.angle]] : []));
+  expect(words).toEqual([["Slab", Math.PI / 2], ["800.00 sf", Math.PI / 2], ["120'-0\"", Math.PI / 2]]);
+});
+
+test("the centroid is the balance point, without the cutouts", () => {
+  const bent = { ...area, points: [{ x: 0, y: 0 }, { x: 40, y: 0 }, { x: 40, y: 10 }, { x: 10, y: 10 }, { x: 10, y: 40 }, { x: 0, y: 40 }] };
+  expect(areaCenter(bent).x).toBeCloseTo((400 * 20 + 300 * 5) / 700);
+  const cut = { ...area, cutouts: [{ round: false, points: [{ x: 20, y: 0 }, { x: 40, y: 0 }, { x: 40, y: 20 }, { x: 20, y: 20 }] }] };
+  expect(areaCenter(cut)).toEqual({ x: 10, y: 10 });
+});
+
+test("a hatch stays inside its shape and leaves the bounds alone", () => {
+  for (const hatch of HATCHES) {
+    const { ops, bounds } = graphicsOf({ ...area, style: { ...area.style, hatch } }, FOOT);
+    expect(ops.some((op) => op.op === "path" && op.clip && op.d.length > 0)).toBe(true);
+    expect(bounds).toEqual(graphicsOf(area, FOOT).bounds);
+  }
 });

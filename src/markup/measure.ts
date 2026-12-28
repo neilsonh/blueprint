@@ -2,7 +2,7 @@ import { boundsOf, centroid, distance, polygonArea, polygonPerimeter, polylineLe
 import type { SheetScale } from "../engine/scale";
 import { formatLength } from "../engine/units";
 import { netArea } from "./cutouts";
-import type { Markup } from "./types";
+import { CAPTIONS, type Caption, type Markup, type MarkupKind } from "./types";
 
 export type Circle = { center: PagePoint; radius: number };
 
@@ -95,6 +95,24 @@ export function readingsOf(markup: Markup, scale: SheetScale | null): Reading[] 
   const area: Reading = ["Area", formatQuantity({ value: netArea(markup) * squareFeet(scale!), unit: "sf" })];
   if (markup.cutouts?.length) sides.push(["Cutouts", formatQuantity({ value: (polygonArea(points) - netArea(markup)) * squareFeet(scale!), unit: "sf" })]);
   return kind === "area" ? [...sides, area] : [...sides, area, ["Depth", long(markup.depth)], ["Volume", written]];
+}
+
+const MAIN: Partial<Record<MarkupKind, Caption>> = { polylength: "Length", area: "Area", perimeter: "Perimeter", volume: "Volume" };
+
+export function captionsFor(kind: MarkupKind): Caption[] {
+  if (kind === "volume") return ["Label", "Area", "Perimeter", "Depth", "Volume"];
+  if (kind === "area") return ["Label", "Area", "Perimeter"];
+  return MAIN[kind] ? ["Label", MAIN[kind]] : [];
+}
+
+export const captionsOf = (markup: Pick<Markup, "kind" | "style">): Caption[] => markup.style.captions ?? (MAIN[markup.kind] ? [MAIN[markup.kind]!] : []);
+
+export function captionLines(markup: Markup, scale: SheetScale | null): string[] {
+  const chosen = captionsOf(markup);
+  const label = chosen.includes("Label") && markup.label ? [markup.label] : [];
+  if (!quantityOf(markup, scale)) return [...label, measureText(markup, scale)];
+  const readings = new Map(readingsOf(markup, scale));
+  return [...label, ...CAPTIONS.filter((name) => name !== "Label" && chosen.includes(name)).flatMap((name) => readings.get(name) ?? [])];
 }
 
 export function labelPoint(markup: Markup): PagePoint {

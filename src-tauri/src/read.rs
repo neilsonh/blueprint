@@ -1,6 +1,7 @@
-use crate::model::{Matrix, PdfAnnotation, Point, Rect, Target};
+use crate::model::{Matrix, PdfAnnotation, PdfReply, Point, Rect, Target};
 use crate::pages::{Destinations, apply, bounds, geometry, invert, number, numbers, text};
 use lopdf::{Dictionary, Document, Object, ObjectId};
+use std::collections::HashMap;
 
 const EDITABLE: [&str; 10] = ["FreeText", "Line", "Square", "Circle", "Polygon", "PolyLine", "Highlight", "Ink", "Stamp", "Link"];
 const OURS_ONLY: [&str; 2] = ["Stamp", "Link"];
@@ -14,6 +15,28 @@ pub fn annotation_refs(doc: &Document, page: ObjectId) -> Vec<Object> {
         .and_then(|annots| annots.as_array().ok())
         .cloned()
         .unwrap_or_default()
+}
+
+pub fn answers(doc: &Document, note: &Dictionary) -> Option<ObjectId> {
+    let plain = text(doc, note, b"Subtype") == "Text" && text(doc, note, b"RT") != "Group";
+    note.get(b"IRT").ok().filter(|_| plain)?.as_reference().ok()
+}
+
+fn reply(doc: &Document, id: ObjectId) -> Option<(ObjectId, PdfReply)> {
+    let note = doc.get_dictionary(id).ok()?;
+    let mut parent = answers(doc, note).filter(|_| !note.has(b"State"))?;
+    for _ in 0..32 {
+        let Some(above) = doc.get_dictionary(parent).ok().and_then(|note| answers(doc, note)) else { break };
+        parent = above;
+    }
+    let said = PdfReply {
+        object: id.0,
+        author: text(doc, note, b"T"),
+        contents: text(doc, note, b"Contents"),
+        created: text(doc, note, b"CreationDate"),
+        modified: text(doc, note, b"M"),
+    };
+    Some((parent, said))
 }
 
 fn hex(values: &[f64]) -> Option<String> {
@@ -123,6 +146,7 @@ fn read_one(doc: &Document, dict: &Dictionary, object: u32, page: u32, m: &Matri
         data_matrix: <Matrix>::try_from(matrix).ok(),
         picture: dict.has(b"BPPicture"),
         target: if subtype == "Link" { target(doc, dict, destinations) } else { Target::default() },
+        replies: Vec::new(),
         subtype,
     })
 }
@@ -137,10 +161,17 @@ pub fn annotations(doc: &Document) -> Vec<PdfAnnotation> {
         }
         let (_, _, matrix) = geometry(doc, page);
         let to_display = invert(&matrix);
+        let mut replies: HashMap<u32, Vec<PdfReply>> = HashMap::new();
+        for (parent, said) in refs.iter().filter_map(|entry| reply(doc, entry.as_reference().ok()?)) {
+            replies.entry(parent.0).or_default().push(said);
+        }
         for entry in refs {
             let Object::Reference(id) = entry else { continue };
             let Ok(dict) = doc.get_dictionary(id) else { continue };
-            out.extend(read_one(doc, dict, id.0, index as u32 + 1, &to_display, &destinations));
+            if let Some(mut note) = read_one(doc, dict, id.0, index as u32 + 1, &to_display, &destinations) {
+                note.replies = replies.remove(&id.0).unwrap_or_default();
+                out.push(note);
+            }
         }
     }
     out

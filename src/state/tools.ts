@@ -4,7 +4,7 @@ import type { SnapIndex, SnapKind } from "../engine/snapping";
 import { caretAt, selectionRects, selectionText, wordAround } from "../engine/textSelect";
 import { backend } from "../bridge";
 import { cutoutsFit, ellipseCutout } from "../markup/cutouts";
-import { fitToText, handlesOf, moveBy, moveHandle, textBoxIndex } from "../markup/edit";
+import { fitToText, handlesOf, moveBy, moveHandle, textBoxIndex, turnsFreely } from "../markup/edit";
 import { graphicsOf } from "../markup/graphics";
 import { innermost, topmost } from "../markup/paint";
 import { isSnapshot, pictureOf, sizeInPoints, takePicture } from "../markup/pictures";
@@ -227,13 +227,9 @@ export function cancelStep(): void {
   drag = null;
   if (s.dialog) return void set({ dialog: null });
   if (s.editing) return finishEditing();
-  if (s.draft) {
-    if (s.draft.kind === "count") return finishDraft();
-    return void set({ draft: null, snapped: null });
-  }
-  if (s.textRects) return void set({ textRects: null });
-  if (s.selection.length) return void set({ selection: [], preview: null });
   if (s.tool.kind === "region") return leaveRegion(s.tool.labels);
+  if (s.draft?.kind === "count") finishDraft();
+  set({ draft: null, snapped: null, textRects: null, selection: [], preview: null });
   if (s.tool.kind !== "pan") setTool({ kind: "pan" });
 }
 
@@ -256,7 +252,7 @@ function handleUnder(input: Input): { markup: Markup; handle: string; cursor: st
   for (const handle of handlesOf(markup)) {
     const shown = { x: handle.at.x + (handle.out?.x ?? 0) / input.zoom, y: handle.at.y + (handle.out?.y ?? 0) / input.zoom };
     const away = distance(shown, input.raw) * input.zoom;
-    if (away <= HANDLE_PX && (!best || away < best.away)) best = { handle: handle.id, cursor: handle.cursor, away, slip: handle.out && handle.id !== "turn:" ? { x: handle.at.x - input.raw.x, y: handle.at.y - input.raw.y } : { x: 0, y: 0 } };
+    if (away <= HANDLE_PX && (!best || away < best.away)) best = { handle: handle.id, cursor: handle.cursor, away, slip: handle.out && !turnsFreely(handle.id) ? { x: handle.at.x - input.raw.x, y: handle.at.y - input.raw.y } : { x: 0, y: 0 } };
   }
   return best && { markup, handle: best.handle, cursor: best.cursor, slip: best.slip };
 }

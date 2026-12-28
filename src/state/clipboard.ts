@@ -49,7 +49,7 @@ export function paste(at?: PagePoint) {
   const samePage = copied[0]!.page === page;
   const [dx, dy] = at ? [at.x - box.x - box.width / 2, at.y - box.y - box.height / 2] : samePage ? [STEP * pastes, STEP * pastes] : [0, 0];
   const now = new Date().toISOString();
-  const made = copied.map((markup) => ({ ...moveBy({ ...markup, locked: false }, dx, dy), id: crypto.randomUUID(), page, source: null, native: false, created: now, modified: now, author: get().settings.author }));
+  const made = copied.map((markup) => ({ ...moveBy({ ...markup, locked: false }, dx, dy), id: crypto.randomUUID(), page, source: null, native: false, replies: [], created: now, modified: now, author: get().settings.author }));
   addMarkups(made);
   set({ selection: made.map((markup) => markup.id), tool: get().tool.kind === "select" ? { kind: "select" } : { kind: "pan" } });
 }

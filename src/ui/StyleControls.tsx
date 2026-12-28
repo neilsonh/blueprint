@@ -2,7 +2,8 @@ import { CaretDown, CaretUp, Eyedropper } from "@phosphor-icons/react";
 import { Popover } from "radix-ui";
 import { useRef, useState } from "react";
 import { fitToText } from "../markup/edit";
-import { ENDED, FILLABLE, MEASURES, SEGMENTED, TEXTUAL, type Align, type Ending, type FontName, type LineStyle, type MarkupKind, type MarkupStyle } from "../markup/types";
+import { captionsFor, captionsOf } from "../markup/measure";
+import { ENDED, FILLABLE, HATCHED, HATCHES, MEASURES, SEGMENTED, TEXTUAL, type Align, type Ending, type FontName, type Hatch, type LineStyle, type MarkupKind, type MarkupStyle } from "../markup/types";
 import { putMarkups } from "../state/documents";
 import { get, selected, set, setSettings, styleFor, useSlice, useStore } from "../state/store";
 import { showMenu } from "./ContextMenu";
@@ -90,6 +91,8 @@ export function ColorButton({ label, value, none, onPick }: { label: string; val
   );
 }
 
+export const saves = (event: React.KeyboardEvent) => (event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "s";
+
 type NumberProps = { label: string; value: number; min: number; max: number; step: number; digits?: number; suffix?: string; plain?: boolean; onChange: (value: number) => void };
 
 export function NumberField({ label, value, min, max, step, digits = 0, suffix = "", plain = false, onChange }: NumberProps) {
@@ -117,6 +120,7 @@ export function NumberField({ label, value, min, max, step, digits = 0, suffix =
         onBlur={commit}
         onFocus={(event) => event.currentTarget.select()}
         onKeyDown={(event) => {
+          if (saves(event)) return commit();
           event.stopPropagation();
           if (event.key === "Enter") commit();
           if (event.key === "ArrowUp" || event.key === "ArrowDown") {
@@ -200,9 +204,55 @@ export function SizePicker({ value }: { value: number }) {
 
 const ALIGNS: [Align, string][] = [["left", "Align Left"], ["center", "Align Center"], ["right", "Align Right"]];
 
+export const HatchPicker = ({ value }: { value: Hatch | null | undefined }) => (
+  <select aria-label="Hatch" value={value ?? ""} onChange={(event) => changeStyle({ hatch: (event.target.value || null) as Hatch | null })}>
+    <option value="">None</option>
+    {HATCHES.map((name) => <option key={name}>{name}</option>)}
+  </select>
+);
+
+export function CaptionEdit({ kind, style }: { kind: MarkupKind; style: MarkupStyle }) {
+  const names = captionsFor(kind);
+  const chosen = captionsOf({ kind, style });
+  if (!names.length) return null;
+  return (
+    <Popover.Root>
+      <Popover.Trigger className="button small" disabled={style.caption === false}>Edit</Popover.Trigger>
+      <Popover.Portal>
+        <Popover.Content className="popover checks" aria-label="Caption" sideOffset={4} align="start" onKeyDown={(event) => event.key !== "Escape" && event.stopPropagation()}>
+          {names.map((name) => (
+            <label key={name} className="check">
+              <input type="checkbox" checked={chosen.includes(name)} onChange={(event) => changeStyle({ captions: names.filter((other) => (other === name ? event.target.checked : chosen.includes(other))) })} />
+              {name}
+            </label>
+          ))}
+        </Popover.Content>
+      </Popover.Portal>
+    </Popover.Root>
+  );
+}
+
+export function FontStyles({ style }: { style: MarkupStyle }) {
+  const styles: [string, boolean, React.ReactNode, Partial<MarkupStyle>][] = [
+    ["Bold", style.bold, <b>B</b>, { bold: !style.bold }],
+    ["Italic", style.italic, <i>I</i>, { italic: !style.italic }],
+    ["Underline", !!style.underline, <u>T</u>, { underline: !style.underline }],
+    ["Strikethrough", !!style.strike, <s>T</s>, { strike: !style.strike }],
+    ["Superscript", style.script === "super", <span>T<sup>1</sup></span>, { script: style.script === "super" ? null : "super" }],
+    ["Subscript", style.script === "sub", <span>T<sub>1</sub></span>, { script: style.script === "sub" ? null : "sub" }],
+  ];
+  return styles.map(([label, on, face, change]) => <button key={label} className="boxed icon letter" aria-label={label} title={label} aria-pressed={on} onClick={() => changeStyle(change)}>{face}</button>);
+}
+
+export const hatched = (kind: MarkupKind) => HATCHED.has(kind);
+
 export const fontEntries = (kind: MarkupKind, style: MarkupStyle) => [
   { label: "Bold", checked: style.bold, run: () => changeStyle({ bold: !style.bold }) },
   { label: "Italic", checked: style.italic, run: () => changeStyle({ italic: !style.italic }) },
+  { label: "Underline", checked: !!style.underline, run: () => changeStyle({ underline: !style.underline }) },
+  { label: "Strikethrough", checked: !!style.strike, run: () => changeStyle({ strike: !style.strike }) },
+  { label: "Superscript", checked: style.script === "super", run: () => changeStyle({ script: style.script === "super" ? null : "super" }) },
+  { label: "Subscript", checked: style.script === "sub", run: () => changeStyle({ script: style.script === "sub" ? null : "sub" }) },
   ...(TEXTUAL.has(kind) ? ["-" as const, ...ALIGNS.map(([align, label]) => ({ label, checked: style.align === align, run: () => changeStyle({ align }) }))] : []),
 ];
 

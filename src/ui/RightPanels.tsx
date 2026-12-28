@@ -3,18 +3,18 @@ import { useVirtualizer } from "@tanstack/react-virtual";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { boundsOf } from "../engine/geometry";
 import { PRESETS } from "../engine/scale";
-import { placeBounds } from "../markup/edit";
+import { placeBounds, turnBy } from "../markup/edit";
 import { formatQuantity, measureText, quantityOf, type Quantity } from "../markup/measure";
-import { ENDED, FILLABLE, LABELS, MEASURES, STATUSES, type Markup, type Status } from "../markup/types";
+import { CUTTABLE, ENDED, FILLABLE, LABELS, MEASURES, SPUN, STATUSES, TURNS, type Markup, type Status } from "../markup/types";
 import { runCommand } from "../state/commands";
-import { putMarkups, setScale } from "../state/documents";
+import { putMarkups, setScale, startReply } from "../state/documents";
 import { editText } from "../state/tools";
 import { clearSearch, highlightHits, search, showHit } from "../state/search";
 import { activeDoc, activePage, get, scaleOf, selected, setSettings, useSlice, useStore, type RightPanel } from "../state/store";
 import { addToChest, setAsDefault } from "./ContextMenu";
 import { Chevron, Cog, ICONS, Lens, RulerFlat, SearchPages, SearchPictures, type Glyph } from "./glyphs";
 import { Resizer } from "./LeftPanels";
-import { changeStyle, ColorButton, EndPicker, FontPicker, lined, LinePicker, NumberField, segmented, setColor, setFill, SizePicker, styled, useStyleTarget, writes } from "./StyleControls";
+import { CaptionEdit, changeStyle, ColorButton, EndPicker, FontPicker, FontStyles, hatched, HatchPicker, lined, LinePicker, NumberField, saves, segmented, setColor, setFill, SizePicker, styled, useStyleTarget, writes } from "./StyleControls";
 
 const PANELS: [RightPanel, string, Glyph][] = [
   ["properties", "Properties", Cog],
@@ -82,6 +82,7 @@ function TextField({ label, value, lines, hint, onCommit }: { label: string; val
     onChange: (event: { target: { value: string } }) => setText(event.target.value),
     onBlur: () => text !== value && onCommit(text),
     onKeyDown: (event: React.KeyboardEvent<HTMLElement>) => {
+      if (saves(event)) return event.currentTarget.blur();
       event.stopPropagation();
       if (event.key === "Enter" && !lines) event.currentTarget.blur();
     },
@@ -125,8 +126,14 @@ function Layout({ one }: { one: Markup }) {
     <>
       {inches("X", box.x, (x) => placeBounds(one, { x }))}
       {inches("Y", box.y, (y) => placeBounds(one, { y }))}
-      {box.width > 0 && inches("Width", box.width, (width) => placeBounds(one, { width }), 0.01)}
-      {box.height > 0 && inches("Height", box.height, (height) => placeBounds(one, { height }), 0.01)}
+      {box.width > 0 && inches("Document Width", box.width, (width) => placeBounds(one, { width }), 0.01)}
+      {box.height > 0 && inches("Document Height", box.height, (height) => placeBounds(one, { height }), 0.01)}
+      {(SPUN.has(one.kind) || TURNS.has(one.kind)) && (
+        <Field label="Rotation">
+          <NumberField label="Rotation" value={one.turned ?? 0} digits={Number.isInteger(one.turned ?? 0) ? 0 : 1} min={-360} max={360} step={1} onChange={(degrees) => putMarkups([turnBy(one, degrees - (one.turned ?? 0))])} />
+          <small>°</small>
+        </Field>
+      )}
     </>
   );
 }
@@ -146,6 +153,7 @@ function Properties() {
   if (!kind || !style) return <p className="empty">Select a markup or a drawing tool to see its properties.</p>;
   const change = (patch: Partial<Markup>) => putMarkups(chosen.map((m) => ({ ...m, ...patch })));
   const measures = MEASURES.has(kind);
+  const highlight = <Check label="Highlight" on={!!style.highlight} set={(on) => changeStyle({ highlight: on })} />;
   return (
     <div className="panel-body sections" key={one?.id}>
       {chosen.length > 0 && (
@@ -164,14 +172,26 @@ function Properties() {
               {STATUSES.map((status) => <option key={status}>{status}</option>)}
             </select>
           </Field>
-          <Check label="Lock" on={locked} set={(on) => change({ locked: on })} />
+          <div className="lock-row">
+            <Check label="Lock" on={locked} set={(on) => change({ locked: on })} />
+            {one && one.kind !== "link" && <button className="text-link" onClick={() => startReply(one.id)}>({one.replies?.length ?? 0}) Replies</button>}
+          </div>
         </Section>
       )}
       <Section id="appearance" title="Appearance">
         <fieldset className="fields" disabled={locked}>
           <Field label="Color"><ColorButton label="Color" value={style.color} onPick={(color) => setColor(kind, color)} /></Field>
-          {FILLABLE.has(kind) && <Field label="Fill Color"><ColorButton label="Fill color" value={style.fill} none onPick={setFill} /></Field>}
-          {styled(kind) && <Check label="Highlight" on={!!style.highlight} set={(highlight) => changeStyle({ highlight })} />}
+          {FILLABLE.has(kind) && <Field label="Fill Color"><ColorButton label="Fill color" value={style.fill} none onPick={setFill} />{styled(kind) && highlight}</Field>}
+          {!FILLABLE.has(kind) && styled(kind) && highlight}
+          {hatched(kind) && (
+            <>
+              <Field label="Hatch">
+                <HatchPicker value={style.hatch} />
+                {style.hatch && <ColorButton label="Hatch color" value={style.hatchColor ?? style.color} onPick={(hatchColor) => hatchColor && changeStyle({ hatchColor })} />}
+              </Field>
+              <Field label="Scale"><NumberField label="Hatch scale" value={(style.hatchScale ?? 1) * 100} min={50} max={200} step={5} onChange={(v) => changeStyle({ hatchScale: v / 100 })} /></Field>
+            </>
+          )}
           <Field label="Opacity"><NumberField label="Opacity" value={style.opacity * 100} min={5} max={100} step={5} suffix="%" onChange={(v) => changeStyle({ opacity: v / 100 })} /></Field>
           {FILLABLE.has(kind) && <Field label="Fill Opacity"><NumberField label="Fill opacity" value={style.fillOpacity * 100} min={0} max={100} step={5} suffix="%" onChange={(v) => changeStyle({ fillOpacity: v / 100 })} /></Field>}
           {lined(kind) && <Field label="Line Width"><NumberField label="Line width" value={style.lineWidth} digits={2} min={0} max={48} step={0.5} suffix=" pt" onChange={(lineWidth) => changeStyle({ lineWidth })} /></Field>}
@@ -185,7 +205,18 @@ function Properties() {
           {measures && kind !== "count" && (
             <>
               {segmented(kind) && <Check label="Show Segment Values" on={!!style.segments} set={(segments) => changeStyle({ segments })} />}
-              <Check label="Show Caption" on={style.caption !== false} set={(caption) => changeStyle({ caption })} />
+              {segmented(kind) && (
+                <fieldset className="aligns" disabled={!style.segments}>
+                  {([["Align to Segment", false], ["Align Horizontally", true]] as const).map(([label, flat]) => (
+                    <label key={label} className="check"><input type="radio" name="segments" checked={!!style.segmentsFlat === flat} onChange={() => changeStyle({ segmentsFlat: flat })} />{label}</label>
+                  ))}
+                </fieldset>
+              )}
+              <div className="caption-row">
+                <Check label="Show Caption" on={style.caption !== false} set={(caption) => changeStyle({ caption })} />
+                <CaptionEdit kind={kind} style={style} />
+              </div>
+              {CUTTABLE.has(kind) && <Check label="Show Centroid" on={!!style.centroid} set={(centroid) => changeStyle({ centroid })} />}
             </>
           )}
           {writes(kind) && (
@@ -193,10 +224,7 @@ function Properties() {
               <Field label="Font"><FontPicker value={style.font} /></Field>
               <Field label="Font Size"><SizePicker value={style.fontSize} /></Field>
               <Field label="Font Color"><ColorButton label="Text color" value={style.textColor} onPick={(textColor) => textColor && changeStyle({ textColor })} /></Field>
-              <Field label="Font Style">
-                <button className="boxed icon" aria-label="Bold" aria-pressed={style.bold} onClick={() => changeStyle({ bold: !style.bold })}><b>B</b></button>
-                <button className="boxed icon" aria-label="Italic" aria-pressed={style.italic} onClick={() => changeStyle({ italic: !style.italic })}><i>I</i></button>
-              </Field>
+              <Field label="Font Style"><FontStyles style={style} /></Field>
             </>
           )}
         </fieldset>

@@ -27,6 +27,28 @@ export function cutoutArea({ round, points }: Cutout): number {
 
 export const netArea = (markup: Markup) => polygonArea(markup.points) - (markup.cutouts ?? []).reduce((total, cutout) => total + cutoutArea(cutout), 0);
 
+function moments(ring: PagePoint[], origin: PagePoint): [number, number, number] {
+  let [area, x, y] = [0, 0, 0];
+  ring.forEach((p, i) => {
+    const q = ring[(i + 1) % ring.length]!;
+    const [a, b, c, d] = [p.x - origin.x, p.y - origin.y, q.x - origin.x, q.y - origin.y];
+    const cross = a * d - c * b;
+    area += cross / 2;
+    x += ((a + c) * cross) / 6;
+    y += ((b + d) * cross) / 6;
+  });
+  return area < 0 ? [-area, -x, -y] : [area, x, y];
+}
+
+export function areaCenter(markup: Markup): PagePoint {
+  const origin = markup.points[0]!;
+  const [area, x, y] = (markup.cutouts ?? []).reduce((left, cutout) => {
+    const gone = moments(outlineOf(cutout), origin);
+    return [left[0] - gone[0], left[1] - gone[1], left[2] - gone[2]] as [number, number, number];
+  }, moments(markup.points, origin));
+  return area > 1e-6 ? { x: origin.x + x / area, y: origin.y + y / area } : centroid(markup.points);
+}
+
 export function moveCutout(cutout: Cutout, index: number, to: PagePoint): Cutout {
   const points = [...cutout.points];
   if (cutout.round && index === 0) {

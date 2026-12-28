@@ -104,6 +104,30 @@ pub struct PdfAnnotation {
     pub data_matrix: Option<Matrix>,
     pub picture: bool,
     pub target: Target,
+    pub replies: Vec<PdfReply>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PdfReply {
+    pub object: u32,
+    pub author: String,
+    pub contents: String,
+    pub created: String,
+    pub modified: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ReplyOut {
+    pub id: String,
+    pub page: u32,
+    pub markup: String,
+    pub parent: Option<u32>,
+    pub author: String,
+    pub contents: String,
+    pub created: String,
+    pub modified: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -142,6 +166,8 @@ pub enum Op {
         fill_alpha: f64,
         #[serde(default)]
         multiply: bool,
+        #[serde(default)]
+        clip: Vec<(String, Vec<f64>)>,
     },
     #[serde(rename_all = "camelCase")]
     Text {
@@ -163,6 +189,8 @@ pub enum Op {
         height: f64,
         #[serde(default)]
         turns: i64,
+        #[serde(default)]
+        angle: f64,
         #[serde(default)]
         named: Option<String>,
         #[serde(default = "one")]
@@ -188,6 +216,7 @@ pub struct Measure {
 #[derive(Default)]
 pub struct MarkupOut {
     pub id: String,
+    pub source: Option<u32>,
     pub page: u32,
     pub subtype: String,
     pub intent: Option<String>,
@@ -225,6 +254,7 @@ pub struct MarkupOut {
 #[serde(default)]
 pub struct Edits {
     pub markups: Vec<MarkupOut>,
+    pub replies: Vec<ReplyOut>,
     pub removed: Vec<u32>,
     pub scales: BTreeMap<u32, Option<serde_json::Value>>,
     pub labels: Option<Vec<String>>,

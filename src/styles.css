@@ -232,9 +232,10 @@ button.boxed:hover:not(:disabled) { background: var(--raised); }
 
 .tabs { height: 28px; flex: none; background: var(--rail); display: flex; }
 .tab-strip { flex: 1; min-width: 0; display: flex; overflow-x: auto; scrollbar-width: none; }
-.tab { flex: 0 1 auto; min-width: 90px; max-width: 420px; display: flex; align-items: center; border-right: 1px solid var(--line); color: var(--muted); }
+.tab { flex: 0 1 auto; min-width: 90px; display: flex; align-items: center; border-right: 1px solid var(--line); color: var(--muted); }
 .tab.on { background: #4e4e4e; color: var(--text); }
-.tab > button:first-child { flex: 1; min-width: 0; height: 100%; padding: 0 6px 0 10px; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tab > button:first-child { flex: 1; min-width: 0; height: 100%; padding: 0 6px 0 10px; display: flex; align-items: center; white-space: nowrap; }
+.tab-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .tab-close { width: 22px; height: 22px; flex: none; margin-right: 3px; display: grid; place-items: center; border-radius: var(--radius); }
 .tab:not(.on) .tab-close { visibility: hidden; }
 .tab-close:hover { background: #555; }

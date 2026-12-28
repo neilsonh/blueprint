@@ -1,5 +1,5 @@
 import { expect } from "@playwright/test";
-import { PDFDocument } from "pdf-lib";
+import { PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFString } from "pdf-lib";
 import { copyFile, readFile } from "node:fs/promises";
 import { dragOn, mod, onPage, openCopy, test } from "./app";
 
@@ -86,4 +86,28 @@ test("two documents sit in tabs and only the changed one is starred", async ({ p
   await page.screenshot({ path: info.outputPath("tabs.png") });
   await page.keyboard.press(`${mod}+s`);
   await expect(tabs).toHaveText(["one", "two"]);
+});
+
+test("a new page label stars the tab even when long names are cut short", async ({ page }, info) => {
+  const names = ["A", "B", "C", "D", "E"].map((letter) => `2026-01-01_Sample_Foundations Permit_Structural_Building ${letter} Drawings`);
+  const paths = names.map((name) => info.outputPath(`${name}.pdf`));
+  for (const path of paths) await copyFile(".samples/plain.pdf", path);
+  await page.goto(`/?${paths.map((path) => `open=${encodeURIComponent(path)}`).join("&")}`);
+  await expect(page.getByRole("tab")).toHaveCount(5);
+  await page.getByRole("tab").first().click();
+  await page.locator(".thumbnail").first().click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Rename Page Label" }).click();
+  await page.getByRole("dialog").getByRole("textbox").fill("COVER");
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".unsaved")).toHaveCount(1);
+  await page.waitForTimeout(300);
+  await page.screenshot({ path: info.outputPath("star.png") });
+  const star = (await page.locator(".unsaved").boundingBox())!;
+  const tab = (await page.getByRole("tab").first().boundingBox())!;
+  expect(star.x + star.width).toBeLessThanOrEqual(tab.x + tab.width);
+  await page.keyboard.press(`${mod}+s`);
+  await expect(page.locator(".unsaved")).toHaveCount(0);
+  const saved = await PDFDocument.load(await readFile(paths[0]!));
+  const label = saved.catalog.lookup(PDFName.of("PageLabels"), PDFDict).lookup(PDFName.of("Nums"), PDFArray).lookup(1, PDFDict);
+  expect(label.lookup(PDFName.of("P"), PDFString, PDFHexString).decodeText()).toBe("COVER");
 });

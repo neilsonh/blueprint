@@ -296,7 +296,7 @@ export function Tabs() {
         {s.docs.map((doc) => (
           <div key={doc.id} className={`tab${doc.id === s.active ? " on" : ""}`} title={doc.path} onAuxClick={(event) => event.button === 1 && closeDoc(doc.id)}>
             <button role="tab" aria-selected={doc.id === s.active} onClick={() => showDoc(doc.id)}>
-              {doc.name.replace(/\.pdf$/i, "")}
+              <span className="tab-name">{doc.name.replace(/\.pdf$/i, "")}</span>
               {isDirty(doc) && <span className="unsaved" aria-label="Unsaved changes">*</span>}
             </button>
             <button className="tab-close" aria-label={`Close ${doc.name}`} onClick={() => closeDoc(doc.id)}>
